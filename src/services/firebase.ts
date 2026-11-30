@@ -34,7 +34,14 @@ import {
   DocumentData,
   Timestamp
 } from 'firebase/firestore';
-import { getStorage, ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
+import {
+  getStorage,
+  ref,
+  uploadBytesResumable,
+  getDownloadURL,
+  deleteObject,
+  UploadTaskSnapshot
+} from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   UserAccount,
@@ -50,6 +57,7 @@ import {
   ReportItem,
   UserRole,
   ApplicationStatus,
+  MarketplaceStats,
   calculateTutorCompleteness,
   calculateLearnerCompleteness,
   isTutorProfileMandatoryComplete,
@@ -58,7 +66,19 @@ import {
 } from '../types';
 import { getDivisionByDistrict } from '../data/bangladeshData';
 import { normalizeBdPhoneForWhatsApp, sanitizeFacebookUrl } from '../utils/contactLinks';
-import { prepareAvatarImageFile, prepareDocumentFileForUpload } from '../utils/imageUpload';
+import {
+  prepareAvatarImageFile,
+  prepareDocumentFileForUpload,
+  fileToCompactAvatarDataUrl,
+  fileToCompactDocumentDataUrl
+} from '../utils/imageUpload';
+import { computeMarketplaceAudienceCounts } from '../utils/marketplaceCounts';
+import {
+  collectHiddenAdminUids,
+  isHiddenAdminAccount,
+  isHiddenAdminEmail,
+  isHiddenAdminName
+} from '../utils/adminVisibility';
 
 // Initialize Firebase
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
@@ -191,6 +211,43 @@ function stripUndefined<T extends Record<string, any>>(obj: T): Record<string, a
   return cleaned;
 }
 
+const DATA_AVATAR_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
+const DATA_VERIFICATION_DOC_RE = /^data:(image\/(jpeg|jpg|png|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i;
+
+function sanitizePublicAvatarField(val?: string | null): string {
+  const trimmed = (val || '').trim();
+  if (!trimmed || isPlaceholderAvatar(trimmed)) return '';
+  if (/^data:/i.test(trimmed)) {
+    return DATA_AVATAR_RE.test(trimmed) && trimmed.length <= 150000 ? trimmed : '';
+  }
+  return trimmed.slice(0, 1024);
+}
+
+function sanitizeHttpOnlyAvatarField(val?: string | null): string {
+  const trimmed = (val || '').trim();
+  if (!trimmed || isPlaceholderAvatar(trimmed) || /^data:/i.test(trimmed)) return '';
+  return trimmed.slice(0, 1024);
+}
+
+function sanitizeVerificationDocField(val?: string | null): string | undefined {
+  const trimmed = (val || '').trim();
+  if (!trimmed) return undefined;
+  if (/^data:/i.test(trimmed)) {
+    return DATA_VERIFICATION_DOC_RE.test(trimmed) && trimmed.length <= 380000 ? trimmed : undefined;
+  }
+  return trimmed.slice(0, 1024);
+}
+
+function withPromiseTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
 // Test connection on boot
 export async function testConnection(): Promise<boolean> {
   try {
@@ -258,7 +315,8 @@ export async function loginWithGooglePopup(
   const safeDisplayName = (fbUser.displayName || 'FeLoW WebStaR User').trim().slice(0, 128) || 'FeLoW WebStaR User';
   const safeEmail = (fbUser.email || '').trim().slice(0, 128);
   const safePhone = (fbUser.phoneNumber || '').trim().slice(0, 32);
-  const safePhotoUrl = (fbUser.photoURL || '').trim().slice(0, 512);
+  const safePhotoUrl = sanitizePublicAvatarField(fbUser.photoURL);
+  const isHiddenAdminLogin = isHiddenAdminEmail(fbUser.email);
   let isNewUser = false;
   let needsTutorOnboarding = false;
 
@@ -273,8 +331,8 @@ export async function loginWithGooglePopup(
         phone: safePhone,
         whatsappNumber: safePhone,
         photoURL: safePhotoUrl,
-        activeRole: safeRole,
-        availableRoles: [safeRole],
+        activeRole: isHiddenAdminLogin ? 'admin' : safeRole,
+        availableRoles: isHiddenAdminLogin ? ['admin'] : [safeRole],
         learnerSubtype,
         division: 'Dhaka',
         district: 'Dhaka',
@@ -285,26 +343,33 @@ export async function loginWithGooglePopup(
         updatedAt: serverTimestamp()
       });
 
-      if (safeRole === 'learner') {
-        await setDoc(doc(db, 'learnerProfiles', fbUser.uid), {
-          uid: fbUser.uid,
-          name: safeDisplayName,
-          learnerType: learnerSubtype,
-          phone: safePhone,
-          whatsappNumber: safePhone,
-          division: 'Dhaka',
-          district: 'Dhaka',
-          area: 'Dhanmondi',
-          phoneVisibility: false,
-          profileCompletion: 60,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp()
-        });
-      } else {
-        needsTutorOnboarding = true;
-      }
+      if (!isHiddenAdminLogin) {
+        if (safeRole === 'learner') {
+          await setDoc(doc(db, 'learnerProfiles', fbUser.uid), {
+            uid: fbUser.uid,
+            name: safeDisplayName,
+            learnerType: learnerSubtype,
+            phone: safePhone,
+            whatsappNumber: safePhone,
+            division: 'Dhaka',
+            district: 'Dhaka',
+            area: 'Dhanmondi',
+            phoneVisibility: false,
+            profileCompletion: 60,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+          });
+        } else {
+          needsTutorOnboarding = true;
+          await ensureTutorProfileRegisteredInFirestore(fbUser.uid, {
+            name: safeDisplayName,
+            photoURL: safePhotoUrl,
+            division: 'Dhaka',
+            district: 'Dhaka',
+            area: 'Dhanmondi'
+          });
+        }
 
-      if (fbUser.email !== 'nihabalmahjabin@gmail.com') {
         const roleLabel =
           safeRole === 'tutor' ? 'Tutor' : learnerSubtype === 'student' ? 'Student' : 'Guardian';
         await notifyAdminsInFirestore({
@@ -337,39 +402,56 @@ export async function loginWithGooglePopup(
         updates.learnerSubtype = learnerSubtype;
       }
 
+      if (!(existingData.createdAt instanceof Timestamp)) {
+        updates.createdAt = serverTimestamp();
+      }
       if (Object.keys(updates).length > 0) {
         updates.updatedAt = serverTimestamp();
         await updateDoc(userRef, updates);
       }
 
-      if (safeRole === 'learner') {
-        const learnerSnap = await getDoc(doc(db, 'learnerProfiles', fbUser.uid));
-        if (!learnerSnap.exists()) {
-          await setDoc(doc(db, 'learnerProfiles', fbUser.uid), {
-            uid: fbUser.uid,
+      if (!isHiddenAdminLogin) {
+        if (safeRole === 'learner') {
+          const learnerSnap = await getDoc(doc(db, 'learnerProfiles', fbUser.uid));
+          if (!learnerSnap.exists()) {
+            await setDoc(doc(db, 'learnerProfiles', fbUser.uid), {
+              uid: fbUser.uid,
+              name: existingData.name || safeDisplayName,
+              learnerType: learnerSubtype,
+              phone: existingData.phone || safePhone,
+              whatsappNumber: existingData.whatsappNumber || safePhone,
+              division: existingData.division || 'Dhaka',
+              district: existingData.district || 'Dhaka',
+              area: existingData.area || 'Dhanmondi',
+              phoneVisibility: existingData.phoneVisibility ?? false,
+              profileCompletion: 60,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp()
+            });
+          }
+        } else {
+          const registeredTutor = await ensureTutorProfileRegisteredInFirestore(fbUser.uid, {
             name: existingData.name || safeDisplayName,
-            learnerType: learnerSubtype,
-            phone: existingData.phone || safePhone,
-            whatsappNumber: existingData.whatsappNumber || safePhone,
+            photoURL: existingData.photoURL || safePhotoUrl,
             division: existingData.division || 'Dhaka',
             district: existingData.district || 'Dhaka',
-            area: existingData.area || 'Dhanmondi',
-            phoneVisibility: existingData.phoneVisibility ?? false,
-            profileCompletion: 60,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp()
+            area: existingData.area || 'Dhanmondi'
           });
-        }
-      } else {
-        const tutorSnap = await getDoc(doc(db, 'tutorProfiles', fbUser.uid));
-        const tutorData = tutorSnap.exists() ? tutorSnap.data() : null;
-        if (!tutorData || tutorData.isPublished !== true) {
-          needsTutorOnboarding = true;
+          if (!registeredTutor || registeredTutor.isPublished !== true) {
+            needsTutorOnboarding = true;
+          }
         }
       }
     }
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, `users/${fbUser.uid}`);
+  }
+
+  if (fbUser.emailVerified && !isHiddenAdminLogin) {
+    void syncMarketplaceUserRoleInFirestore(
+      fbUser.uid,
+      safeRole === 'tutor' ? { markTutor: true } : { learnerSubtype }
+    );
   }
 
   return { fbUser, isNewUser, needsTutorOnboarding };
@@ -510,7 +592,11 @@ export async function saveLearnerProfileInFirestore(
     });
     if (existingSnap.exists()) {
       delete payload.uid;
-      delete payload.createdAt;
+      if (existingSnap.data()?.createdAt instanceof Timestamp) {
+        delete payload.createdAt;
+      } else {
+        payload.createdAt = serverTimestamp();
+      }
       await updateDoc(lpRef, payload);
     } else {
       await setDoc(lpRef, payload);
@@ -526,23 +612,54 @@ export async function saveLearnerProfileInFirestore(
       }
     }
 
-    // Sync contact basics on users doc if it exists
-    const userRef = doc(db, 'users', uid);
-    const userSnap = await getDoc(userRef);
-    if (userSnap.exists()) {
-      await updateDoc(userRef, stripUndefined({
-        name: cleanName,
-        phone: cleanPhone,
-        whatsappNumber: cleanWa,
-        facebookUrl: cleanFb,
-        division: cleanDivision,
-        district: cleanDistrict,
-        upazila: cleanUpazila,
-        area: cleanArea,
-        learnerSubtype: sanitizedInput.learnerType,
-        phoneVisibility: sanitizedInput.phoneVisibility,
-        updatedAt: serverTimestamp()
-      }));
+    // Sync contact basics on users doc (create if missing)
+    try {
+      const userRef = doc(db, 'users', uid);
+      const userSnap = await getDoc(userRef);
+      if (userSnap.exists()) {
+        await updateDoc(userRef, stripUndefined({
+          name: cleanName,
+          phone: cleanPhone,
+          whatsappNumber: cleanWa,
+          facebookUrl: cleanFb,
+          division: cleanDivision,
+          district: cleanDistrict,
+          upazila: cleanUpazila,
+          area: cleanArea,
+          learnerSubtype: sanitizedInput.learnerType,
+          phoneVisibility: sanitizedInput.phoneVisibility,
+          ...(userSnap.data()?.createdAt instanceof Timestamp ? {} : { createdAt: serverTimestamp() }),
+          updatedAt: serverTimestamp()
+        }));
+      } else if (auth.currentUser?.uid === uid) {
+        await setDoc(userRef, stripUndefined({
+          uid,
+          name: cleanName || (auth.currentUser.displayName || 'FeLoW WebStaR User').slice(0, 128),
+          email: (auth.currentUser.email || '').slice(0, 128),
+          phone: cleanPhone || '',
+          whatsappNumber: cleanWa || cleanPhone || '',
+          facebookUrl: cleanFb,
+          photoURL: sanitizePublicAvatarField(auth.currentUser.photoURL),
+          activeRole: 'learner',
+          availableRoles: ['learner'],
+          learnerSubtype: sanitizedInput.learnerType || 'guardian',
+          division: cleanDivision || 'Dhaka',
+          district: cleanDistrict || 'Dhaka',
+          upazila: cleanUpazila,
+          area: cleanArea || 'Dhanmondi',
+          phoneVisibility: sanitizedInput.phoneVisibility ?? false,
+          accountStatus: 'active',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        }));
+      }
+    } catch (syncErr) {
+      console.warn('Non-fatal learner users sync warning:', syncErr);
+    }
+
+    if (auth.currentUser?.uid === uid && auth.currentUser.emailVerified) {
+      const subtype = sanitizedInput.learnerType === 'student' ? 'student' : 'guardian';
+      void syncMarketplaceUserRoleInFirestore(uid, { learnerSubtype: subtype });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -639,6 +756,161 @@ export async function fetchTutorProfileById(tutorId: string): Promise<TutorProfi
   }
 }
 
+export async function ensureTutorProfileRegisteredInFirestore(
+  uid: string,
+  seed?: {
+    name?: string;
+    photoURL?: string;
+    division?: string;
+    district?: string;
+    area?: string;
+  }
+): Promise<TutorProfile> {
+  const path = `tutorProfiles/${uid}`;
+  try {
+    const tutorRef = doc(db, 'tutorProfiles', uid);
+    const snap = await getDoc(tutorRef);
+
+    if (!snap.exists()) {
+      const safeName =
+        (seed?.name || auth.currentUser?.displayName || 'Tutor').trim().slice(0, 128) || 'Tutor';
+      const safePhoto = sanitizePublicAvatarField(seed?.photoURL || auth.currentUser?.photoURL);
+      const safeDiv = (seed?.division || 'Dhaka').trim().slice(0, 64) || 'Dhaka';
+      const safeDist = (seed?.district || 'Dhaka').trim().slice(0, 64) || 'Dhaka';
+      const safeArea = (seed?.area || '').trim().slice(0, 128);
+
+      const initialDoc = stripUndefined({
+        uid,
+        name: safeName,
+        gender: 'Male',
+        ...(safePhoto ? { avatar: safePhoto, profilePhotoURL: safePhoto } : {}),
+        university: '',
+        department: '',
+        division: safeDiv,
+        district: safeDist,
+        preferredAreas: safeArea ? [safeArea] : [],
+        mediums: ['Bangla Medium'],
+        classes: [],
+        subjects: [],
+        tuitionTypes: ['Home Tuition'],
+        expectedSalaryMin: 5000,
+        expectedSalaryMax: 10000,
+        daysPerWeek: [3],
+        experienceYears: 0,
+        whatsappConsent: true,
+        whatsappPublic: false,
+        profileVisibility: 'public',
+        contactVisibility: 'authenticated',
+        isPublished: false,
+        availability: 'Available Now',
+        profileCompletion: 20,
+        rating: 0,
+        reviewCount: 0,
+        completedTuitionsCount: 0,
+        isFeatured: false,
+        badges: [],
+        verification: {
+          identity: { status: 'unverified' },
+          institution: { status: 'unverified' },
+          qualification: { status: 'unverified' }
+        },
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+
+      await setDoc(tutorRef, initialDoc);
+
+      if (auth.currentUser?.uid === uid) {
+        await setDoc(
+          doc(db, 'tutorProfiles', uid, 'private', 'contact'),
+          {
+            uid,
+            whatsappNumber: (auth.currentUser.phoneNumber || '').trim().slice(0, 32),
+            normalizedWhatsappNumber: '',
+            facebookUrl: '',
+            whatsappConsent: true,
+            contactVisibility: 'authenticated',
+            updatedAt: serverTimestamp()
+          },
+          { merge: true }
+        ).catch(() => undefined);
+      }
+
+      const freshSnap = await getDoc(tutorRef);
+      if (freshSnap.exists()) {
+        return mapTutorProfileDoc(freshSnap);
+      }
+      return {
+        id: uid,
+        uid,
+        name: safeName,
+        gender: 'Male',
+        avatar: safePhoto || DEFAULT_PLACEHOLDER_AVATAR,
+        profilePhotoURL: safePhoto || DEFAULT_PLACEHOLDER_AVATAR,
+        headline: '',
+        bio: '',
+        university: '',
+        degree: '',
+        department: '',
+        academicYear: '',
+        passingYear: '',
+        gpa: '',
+        division: safeDiv,
+        district: safeDist,
+        preferredAreas: safeArea ? [safeArea] : [],
+        mediums: ['Bangla Medium'],
+        classes: [],
+        subjects: [],
+        tuitionTypes: ['Home Tuition'],
+        expectedSalaryMin: 5000,
+        expectedSalaryMax: 10000,
+        daysPerWeek: [3],
+        experienceYears: 0,
+        verification: {
+          identity: { status: 'unverified' },
+          institution: { status: 'unverified' },
+          qualification: { status: 'unverified' }
+        },
+        badges: [],
+        rating: 0,
+        reviewCount: 0,
+        completedTuitionsCount: 0,
+        isFeatured: false,
+        phone: '',
+        whatsappConsent: true,
+        whatsappPublic: false,
+        profileVisibility: 'public',
+        contactVisibility: 'authenticated',
+        isPublished: false,
+        email: '',
+        availability: 'Available Now',
+        teachingStyleSummary: '',
+        profileCompletion: 20,
+        reviews: []
+      };
+    }
+
+    const data = snap.data() || {};
+    const needsVisibilityPatch =
+      data.profileVisibility !== 'public' && data.profileVisibility !== 'hidden';
+    const needsCreatedAtPatch = !(data.createdAt instanceof Timestamp);
+    if (needsVisibilityPatch || needsCreatedAtPatch) {
+      await updateDoc(
+        tutorRef,
+        stripUndefined({
+          ...(needsVisibilityPatch ? { profileVisibility: 'public' } : {}),
+          ...(needsCreatedAtPatch ? { createdAt: serverTimestamp() } : {}),
+          updatedAt: serverTimestamp()
+        })
+      ).catch(() => undefined);
+    }
+
+    return mapTutorProfileDoc(snap);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function saveTutorProfileInFirestore(
   tutorId: string,
   updates: Partial<TutorProfile>
@@ -670,21 +942,27 @@ export async function saveTutorProfileInFirestore(
 
     const whatsappConsent =
       updates.whatsappConsent ?? existingData.whatsappConsent ?? prevPrivData.whatsappConsent ?? false;
-    const contactVisibility =
+    const rawContactVisibility =
       updates.contactVisibility ??
       existingData.contactVisibility ??
       prevPrivData.contactVisibility ??
       (updates.whatsappPublic === false ? 'shortlisted_only' : 'authenticated');
-    const profileVisibility = updates.profileVisibility ?? existingData.profileVisibility ?? 'public';
+    const contactVisibility: 'authenticated' | 'shortlisted_only' | 'hidden' =
+      rawContactVisibility === 'shortlisted_only' || rawContactVisibility === 'hidden'
+        ? rawContactVisibility
+        : 'authenticated';
+    const rawProfileVisibility = updates.profileVisibility ?? existingData.profileVisibility ?? 'public';
+    const profileVisibility: 'public' | 'hidden' =
+      rawProfileVisibility === 'hidden' ? 'hidden' : 'public';
 
-    const resolvedAcademicYear = updates.academicYear ?? existingData.academicYear ?? '';
+    const resolvedAcademicYear = String(updates.academicYear ?? existingData.academicYear ?? '');
     const resolvedSemester =
       updates.semester !== undefined
-        ? updates.semester
-        : existingData.semester || (resolvedAcademicYear === 'Graduate / Alumni' ? 'Completed' : '');
+        ? String(updates.semester || '')
+        : String(existingData.semester || (resolvedAcademicYear === 'Graduate / Alumni' ? 'Completed' : ''));
 
-    const mergedForScore: Partial<TutorProfile> = {
-      ...(existingData as Partial<TutorProfile>),
+    const mergedRaw: Record<string, any> = {
+      ...existingData,
       ...updates,
       semester:
         resolvedAcademicYear === 'Graduate / Alumni' && !resolvedSemester.trim()
@@ -697,109 +975,133 @@ export async function saveTutorProfileInFirestore(
       contactVisibility
     };
 
-    const profileCompletion = calculateTutorCompleteness(mergedForScore);
-    const mandatoryComplete = isTutorProfileMandatoryComplete(mergedForScore, true);
+    const profileCompletion = Math.max(
+      0,
+      Math.min(100, Number(calculateTutorCompleteness(mergedRaw as Partial<TutorProfile>)) || 0)
+    );
+    const mandatoryComplete = isTutorProfileMandatoryComplete(mergedRaw as Partial<TutorProfile>, true);
 
     const wasPublishedBefore = Boolean(existingSnap.exists() && existingData.isPublished === true);
     const requestedPublish = updates.isPublished ?? existingData.isPublished ?? false;
     const isPublished = Boolean(requestedPublish && mandatoryComplete);
 
-    // Never allow client code to self-assign verification/rating fields or store raw PII on public tutor doc
-    const sanitized: Record<string, any> = { ...updates };
-    delete sanitized.id;
-    delete sanitized.reviews;
-    delete sanitized.verification;
-    delete sanitized.rating;
-    delete sanitized.reviewCount;
-    delete sanitized.completedTuitionsCount;
-    delete sanitized.isFeatured;
-    delete sanitized.badges;
-    delete sanitized.email;
-    delete sanitized.phone;
-    delete sanitized.whatsappNumber;
-    delete sanitized.normalizedWhatsappNumber;
-    delete sanitized.facebookUrl;
-    delete sanitized.createdAt;
+    const trimStr = (val: unknown, maxLen: number): string | undefined => {
+      if (typeof val !== 'string') return undefined;
+      return val.trim().slice(0, maxLen);
+    };
 
-    if (updates.avatar !== undefined || updates.profilePhotoURL !== undefined) {
-      const candidatePhoto = (updates.profilePhotoURL || updates.avatar || '').trim();
-      if (candidatePhoto && !isPlaceholderAvatar(candidatePhoto)) {
-        const cleanPhoto = candidatePhoto.slice(0, 512);
-        sanitized.avatar = cleanPhoto;
-        sanitized.profilePhotoURL = cleanPhoto;
-      } else {
-        delete sanitized.avatar;
-        delete sanitized.profilePhotoURL;
-      }
-    }
+    const cleanStringArray = (val: unknown, maxItems: number, maxLen = 128): string[] | undefined => {
+      if (!Array.isArray(val)) return undefined;
+      return val
+        .map(item => String(item ?? '').trim().slice(0, maxLen))
+        .filter(Boolean)
+        .slice(0, maxItems);
+    };
 
-    if (typeof sanitized.name === 'string') sanitized.name = sanitized.name.trim().slice(0, 128);
-    if (typeof sanitized.headline === 'string') sanitized.headline = sanitized.headline.trim().slice(0, 256);
-    if (typeof sanitized.bio === 'string') sanitized.bio = sanitized.bio.trim().slice(0, 2048);
-    if (typeof sanitized.experienceSummary === 'string') sanitized.experienceSummary = sanitized.experienceSummary.trim().slice(0, 1024);
-    if (typeof sanitized.university === 'string') sanitized.university = sanitized.university.trim().slice(0, 256);
-    if (typeof sanitized.degree === 'string') sanitized.degree = sanitized.degree.trim().slice(0, 128);
-    if (typeof sanitized.department === 'string') sanitized.department = sanitized.department.trim().slice(0, 128);
-    if (typeof sanitized.academicYear === 'string') sanitized.academicYear = sanitized.academicYear.trim().slice(0, 64);
-    if (typeof sanitized.passingYear === 'string') sanitized.passingYear = sanitized.passingYear.trim().slice(0, 16);
-    if (typeof sanitized.gpa === 'string') sanitized.gpa = sanitized.gpa.trim().slice(0, 32);
-    if (typeof sanitized.schoolName === 'string') sanitized.schoolName = sanitized.schoolName.trim().slice(0, 256);
-    if (typeof sanitized.collegeName === 'string') sanitized.collegeName = sanitized.collegeName.trim().slice(0, 256);
-    if (typeof sanitized.sscGpa === 'string') sanitized.sscGpa = sanitized.sscGpa.trim().slice(0, 32);
-    if (typeof sanitized.hscGpa === 'string') sanitized.hscGpa = sanitized.hscGpa.trim().slice(0, 32);
-    if (typeof sanitized.division === 'string') sanitized.division = sanitized.division.trim().slice(0, 64);
-    if (typeof sanitized.district === 'string') sanitized.district = sanitized.district.trim().slice(0, 64);
-    if (typeof sanitized.upazila === 'string') sanitized.upazila = sanitized.upazila.trim().slice(0, 64);
-    if (typeof sanitized.teachingStyleSummary === 'string') sanitized.teachingStyleSummary = sanitized.teachingStyleSummary.trim().slice(0, 1024);
+    const rawPhotoCandidate =
+      updates.avatar !== undefined || updates.profilePhotoURL !== undefined
+        ? updates.profilePhotoURL || updates.avatar || ''
+        : existingData.profilePhotoURL || existingData.avatar || '';
+    const cleanPhoto = sanitizePublicAvatarField(String(rawPhotoCandidate || ''));
 
-    if (mergedForScore.semester) {
-      sanitized.semester = String(mergedForScore.semester).trim().slice(0, 64);
-    }
+    const minNumRaw = Number(mergedRaw.expectedSalaryMin);
+    const maxNumRaw = Number(mergedRaw.expectedSalaryMax);
+    const cleanMinSalary = Number.isFinite(minNumRaw) ? Math.max(0, Math.min(500000, Math.round(minNumRaw))) : 5000;
+    const cleanMaxSalary = Number.isFinite(maxNumRaw)
+      ? Math.max(cleanMinSalary, Math.min(500000, Math.round(maxNumRaw)))
+      : Math.max(cleanMinSalary, 10000);
 
-    sanitized.isPublished = isPublished;
-    sanitized.profileVisibility = profileVisibility;
-    sanitized.contactVisibility = contactVisibility;
-    sanitized.whatsappConsent = Boolean(whatsappConsent);
-    sanitized.whatsappPublic = Boolean(whatsappConsent && contactVisibility === 'authenticated');
+    const expRaw = Number(mergedRaw.experienceYears);
+    const cleanExpYears = Number.isFinite(expRaw) ? Math.max(0, Math.min(60, Math.round(expRaw))) : 0;
 
-    if (Array.isArray(sanitized.achievements)) sanitized.achievements = sanitized.achievements.slice(0, 15);
-    if (Array.isArray(sanitized.preferredAreas)) sanitized.preferredAreas = sanitized.preferredAreas.slice(0, 20);
-    if (Array.isArray(sanitized.mediums)) sanitized.mediums = sanitized.mediums.slice(0, 10);
-    if (Array.isArray(sanitized.classes)) sanitized.classes = sanitized.classes.slice(0, 20);
-    if (Array.isArray(sanitized.subjects)) sanitized.subjects = sanitized.subjects.slice(0, 30);
-    if (Array.isArray(sanitized.tuitionTypes)) sanitized.tuitionTypes = sanitized.tuitionTypes.slice(0, 10);
-    if (Array.isArray(sanitized.daysPerWeek)) sanitized.daysPerWeek = sanitized.daysPerWeek.slice(0, 7);
+    const cleanDays = Array.isArray(mergedRaw.daysPerWeek)
+      ? mergedRaw.daysPerWeek
+          .map((n: unknown) => Math.round(Number(n)))
+          .filter((n: number) => Number.isFinite(n) && n >= 1 && n <= 7)
+          .slice(0, 7)
+      : [3];
 
-    if (existingSnap.exists()) {
-      delete sanitized.uid;
-      await updateDoc(refDoc, stripUndefined({
-        ...sanitized,
-        profileCompletion,
-        updatedAt: serverTimestamp()
-      }));
-    } else {
-      await setDoc(refDoc, stripUndefined({
-        ...sanitized,
-        uid: updates.uid || tutorId,
-        name: sanitized.name || (auth.currentUser?.displayName || 'Tutor').slice(0, 128),
-        university: sanitized.university ?? '',
-        department: sanitized.department ?? '',
-        district: sanitized.district || 'Dhaka',
-        profileCompletion,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-        rating: 0,
-        reviewCount: 0,
-        completedTuitionsCount: 0,
-        isFeatured: false,
-        badges: [],
-        verification: {
-          identity: { status: 'unverified' },
-          institution: { status: 'unverified' },
-          qualification: { status: 'unverified' }
-        }
-      }));
-    }
+    const rawGender = mergedRaw.gender;
+    const cleanGender: 'Male' | 'Female' = rawGender === 'Female' ? 'Female' : 'Male';
+
+    const rawAvailability = mergedRaw.availability;
+    const cleanAvailability: 'Available Now' | 'Busy' | 'Available from Next Month' =
+      rawAvailability === 'Busy' || rawAvailability === 'Available from Next Month'
+        ? rawAvailability
+        : 'Available Now';
+
+    const resolvedName =
+      trimStr(mergedRaw.name, 128) ||
+      trimStr(auth.currentUser?.displayName, 128) ||
+      'Tutor';
+
+    // Always write a schema-clean canonical document (never leave deprecated PII fields behind)
+    const canonicalDoc = stripUndefined({
+      uid: String(existingData.uid || updates.uid || tutorId),
+      name: resolvedName,
+      gender: cleanGender,
+      ...(cleanPhoto ? { avatar: cleanPhoto, profilePhotoURL: cleanPhoto } : {}),
+      headline: trimStr(mergedRaw.headline, 256),
+      bio: trimStr(mergedRaw.bio, 2048),
+      experienceSummary: trimStr(mergedRaw.experienceSummary, 1024),
+      university: trimStr(mergedRaw.university, 256) ?? '',
+      degree: trimStr(mergedRaw.degree, 128),
+      department: trimStr(mergedRaw.department, 128) ?? '',
+      academicYear: trimStr(mergedRaw.academicYear, 64),
+      semester: trimStr(mergedRaw.semester, 64),
+      passingYear: trimStr(mergedRaw.passingYear, 16),
+      gpa: trimStr(mergedRaw.gpa, 32),
+      schoolName: trimStr(mergedRaw.schoolName, 256),
+      collegeName: trimStr(mergedRaw.collegeName, 256),
+      sscGpa: trimStr(mergedRaw.sscGpa, 32),
+      hscGpa: trimStr(mergedRaw.hscGpa, 32),
+      achievements: cleanStringArray(mergedRaw.achievements, 15, 128),
+      division: trimStr(mergedRaw.division, 64),
+      district: trimStr(mergedRaw.district, 64) || 'Dhaka',
+      upazila: trimStr(mergedRaw.upazila, 64),
+      preferredAreas: cleanStringArray(mergedRaw.preferredAreas, 20, 128),
+      mediums: cleanStringArray(mergedRaw.mediums, 10, 64),
+      classes: cleanStringArray(mergedRaw.classes, 20, 64),
+      subjects: cleanStringArray(mergedRaw.subjects, 30, 64),
+      tuitionTypes: cleanStringArray(mergedRaw.tuitionTypes, 10, 64),
+      expectedSalaryMin: cleanMinSalary,
+      expectedSalaryMax: cleanMaxSalary,
+      daysPerWeek: cleanDays.length > 0 ? cleanDays : [3],
+      experienceYears: cleanExpYears,
+      whatsappConsent: Boolean(whatsappConsent),
+      whatsappPublic: Boolean(whatsappConsent && contactVisibility === 'authenticated'),
+      profileVisibility,
+      contactVisibility,
+      isPublished,
+      availability: cleanAvailability,
+      teachingStyleSummary: trimStr(mergedRaw.teachingStyleSummary, 1024),
+      profileCompletion,
+      rating: typeof existingData.rating === 'number' ? existingData.rating : 0,
+      reviewCount: typeof existingData.reviewCount === 'number' ? existingData.reviewCount : 0,
+      completedTuitionsCount:
+        typeof existingData.completedTuitionsCount === 'number' ? existingData.completedTuitionsCount : 0,
+      isFeatured: typeof existingData.isFeatured === 'boolean' ? existingData.isFeatured : false,
+      badges: Array.isArray(existingData.badges) ? existingData.badges.slice(0, 15) : [],
+      verification:
+        existingData.verification &&
+        typeof existingData.verification === 'object' &&
+        existingData.verification.identity &&
+        existingData.verification.institution &&
+        existingData.verification.qualification
+          ? existingData.verification
+          : {
+              identity: existingData.verification?.identity || { status: 'unverified' },
+              institution: existingData.verification?.institution || { status: 'unverified' },
+              qualification: existingData.verification?.qualification || { status: 'unverified' }
+            },
+      createdAt:
+        existingSnap.exists() && existingData.createdAt instanceof Timestamp
+          ? existingData.createdAt
+          : serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+
+    await setDoc(refDoc, canonicalDoc);
 
     // Store WhatsApp & Facebook contact in isolated /tutorProfiles/{uid}/private/contact
     const safeRawWa = (finalRawWa || '').slice(0, 32);
@@ -819,28 +1121,64 @@ export async function saveTutorProfileInFirestore(
     );
     tutorContactCache.delete(tutorId);
 
-    // Keep private contact info in users/{uid}
-    const userRef = doc(db, 'users', tutorId);
-    const userSnap = await getDoc(userRef);
-    if (userSnap.exists()) {
+    // Non-fatal sync of basic display info on users/{uid}
+    try {
+      const userRef = doc(db, 'users', tutorId);
+      const userSnap = await getDoc(userRef);
       const formattedPhone = (finalNormWa ? `+${finalNormWa}` : finalRawWa).slice(0, 32);
-      await updateDoc(userRef, stripUndefined({
-        name: sanitized.name,
-        photoURL: sanitized.profilePhotoURL,
-        whatsappNumber: formattedPhone,
-        phone: formattedPhone,
-        facebookUrl: safeFb,
-        division: sanitized.division,
-        district: sanitized.district,
-        upazila: sanitized.upazila,
-        updatedAt: serverTimestamp()
-      }));
+      if (userSnap.exists()) {
+        await updateDoc(
+          userRef,
+          stripUndefined({
+            name: canonicalDoc.name,
+            ...(cleanPhoto ? { photoURL: cleanPhoto } : {}),
+            whatsappNumber: formattedPhone,
+            phone: formattedPhone,
+            facebookUrl: safeFb,
+            division: canonicalDoc.division,
+            district: canonicalDoc.district,
+            upazila: canonicalDoc.upazila,
+            ...(userSnap.data()?.createdAt instanceof Timestamp ? {} : { createdAt: serverTimestamp() }),
+            updatedAt: serverTimestamp()
+          })
+        );
+      } else if (auth.currentUser?.uid === tutorId) {
+        await setDoc(
+          userRef,
+          stripUndefined({
+            uid: tutorId,
+            name: canonicalDoc.name,
+            email: (auth.currentUser.email || '').slice(0, 128),
+            phone: formattedPhone,
+            whatsappNumber: formattedPhone,
+            facebookUrl: safeFb,
+            ...(cleanPhoto ? { photoURL: cleanPhoto } : {}),
+            activeRole: 'tutor',
+            availableRoles: ['tutor'],
+            learnerSubtype: 'guardian',
+            division: canonicalDoc.division || 'Dhaka',
+            district: canonicalDoc.district || 'Dhaka',
+            upazila: canonicalDoc.upazila,
+            area: canonicalDoc.preferredAreas?.[0] || 'Dhanmondi',
+            phoneVisibility: false,
+            accountStatus: 'active',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+          })
+        );
+      }
+    } catch (syncErr) {
+      console.warn('Non-fatal tutor users sync warning:', syncErr);
+    }
+
+    if (auth.currentUser?.uid === tutorId && auth.currentUser.emailVerified) {
+      void syncMarketplaceUserRoleInFirestore(tutorId, { markTutor: true });
     }
 
     if (!wasPublishedBefore && isPublished) {
       await notifyAdminsInFirestore({
         title: 'New Tutor Profile Published',
-        message: `${updates.name || existingData.name || 'A tutor'} (${updates.university || existingData.university || 'University Tutor'}) published a tutor profile in ${updates.district || existingData.district || 'Bangladesh'}.`,
+        message: `${canonicalDoc.name} (${canonicalDoc.university || 'University Tutor'}) published a tutor profile in ${canonicalDoc.district || 'Bangladesh'}.`,
         type: 'system',
         actionView: 'tutor-detail',
         targetId: tutorId
@@ -848,7 +1186,7 @@ export async function saveTutorProfileInFirestore(
     } else if (!existingSnap.exists() && auth.currentUser?.email !== 'nihabalmahjabin@gmail.com') {
       await notifyAdminsInFirestore({
         title: 'New Tutor Profile Started',
-        message: `${updates.name || auth.currentUser?.displayName || 'A tutor'} started creating a tutor profile.`,
+        message: `${canonicalDoc.name} started creating a tutor profile.`,
         type: 'system',
         actionView: 'user-profile',
         targetId: tutorId
@@ -865,20 +1203,46 @@ export async function fetchTutorProfilesPage(
 ): Promise<{ items: TutorProfile[]; lastVisible: QueryDocumentSnapshot<DocumentData> | null }> {
   const path = 'tutorProfiles';
   try {
-    const constraints: any[] = [where('isPublished', '==', true), limit(pageSize)];
-    if (lastDoc) constraints.push(startAfter(lastDoc));
-    const q = query(collection(db, path), ...constraints);
-    const snap = await getDocs(q);
-    const itemsWithTs = snap.docs
-      .map(docSnap => {
+    const publicConstraints: any[] = [where('profileVisibility', '==', 'public'), limit(pageSize)];
+    const publishedConstraints: any[] = [where('isPublished', '==', true), limit(pageSize)];
+    if (lastDoc) {
+      publicConstraints.push(startAfter(lastDoc));
+      publishedConstraints.push(startAfter(lastDoc));
+    }
+
+    const [publicSnap, publishedSnap] = await Promise.all([
+      getDocs(query(collection(db, path), ...publicConstraints)).catch(() => null),
+      getDocs(query(collection(db, path), ...publishedConstraints)).catch(() => null)
+    ]);
+
+    const mergedMap = new Map<string, { tutor: TutorProfile; tsMs: number }>();
+    const ingestSnap = (snap: typeof publicSnap) => {
+      if (!snap) return;
+      snap.docs.forEach(docSnap => {
         const raw = docSnap.data() || {};
         const tsMs = Date.parse(toIsoDateString(raw.updatedAt || raw.createdAt)) || 0;
-        return { tutor: mapTutorProfileDoc(docSnap), tsMs };
+        const tutor = mapTutorProfileDoc(docSnap);
+        if (tutor.profileVisibility !== 'hidden' && !isHiddenAdminAccount(tutor)) {
+          mergedMap.set(docSnap.id, { tutor, tsMs });
+        }
+      });
+    };
+
+    ingestSnap(publicSnap);
+    ingestSnap(publishedSnap);
+
+    const items = Array.from(mergedMap.values())
+      .sort((a, b) => {
+        if (b.tsMs !== a.tsMs) return b.tsMs - a.tsMs;
+        return a.tutor.id.localeCompare(b.tutor.id);
       })
-      .filter(({ tutor }) => tutor.profileVisibility !== 'hidden')
-      .sort((a, b) => b.tsMs - a.tsMs);
-    const items = itemsWithTs.map(entry => entry.tutor);
-    const lastVisible = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+      .map(entry => entry.tutor);
+
+    const primarySnap = publicSnap || publishedSnap;
+    const lastVisible =
+      primarySnap && primarySnap.docs.length > 0
+        ? primarySnap.docs[primarySnap.docs.length - 1]
+        : null;
     return { items, lastVisible };
   } catch (error) {
     console.warn('fetchTutorProfilesPage fallback:', error);
@@ -1055,7 +1419,7 @@ export async function submitTutorReviewInFirestore(
   const cleanClassGrade = (review.classGrade || '').trim().slice(0, 64);
   const cleanLearnerName = (review.learnerName || user.displayName || 'Student').trim().slice(0, 128) || 'Student';
   const cleanLearnerRole = (review.learnerRole || 'Student / Guardian').trim().slice(0, 64) || 'Student / Guardian';
-  const cleanLearnerAvatar = (review.learnerAvatar || user.photoURL || '').trim().slice(0, 512);
+  const cleanLearnerAvatar = sanitizeHttpOnlyAvatarField(review.learnerAvatar || user.photoURL || '');
   const todayStr = new Date().toISOString().split('T')[0];
 
   const path = `tutorProfiles/${tutorId}/reviews/${reviewerId}`;
@@ -1434,7 +1798,14 @@ export async function submitApplicationInFirestore(
     if (typeof safeAppPayload.tuitionTitle === 'string') safeAppPayload.tuitionTitle = safeAppPayload.tuitionTitle.trim().slice(0, 256);
     if (typeof safeAppPayload.learnerName === 'string') safeAppPayload.learnerName = safeAppPayload.learnerName.trim().slice(0, 128);
     if (typeof safeAppPayload.tutorName === 'string') safeAppPayload.tutorName = safeAppPayload.tutorName.trim().slice(0, 128);
-    if (typeof safeAppPayload.tutorAvatar === 'string') safeAppPayload.tutorAvatar = safeAppPayload.tutorAvatar.trim().slice(0, 512);
+    if (typeof safeAppPayload.tutorAvatar === 'string') {
+      const cleanAppAvatar = sanitizeHttpOnlyAvatarField(safeAppPayload.tutorAvatar);
+      if (cleanAppAvatar) {
+        safeAppPayload.tutorAvatar = cleanAppAvatar;
+      } else {
+        delete safeAppPayload.tutorAvatar;
+      }
+    }
     if (typeof safeAppPayload.tutorUniversity === 'string') safeAppPayload.tutorUniversity = safeAppPayload.tutorUniversity.trim().slice(0, 128);
     if (typeof safeAppPayload.tutorDepartment === 'string') safeAppPayload.tutorDepartment = safeAppPayload.tutorDepartment.trim().slice(0, 128);
     if (typeof safeAppPayload.tutorAcademicYear === 'string') safeAppPayload.tutorAcademicYear = safeAppPayload.tutorAcademicYear.trim().slice(0, 64);
@@ -1788,13 +2159,14 @@ export async function submitVerificationInFirestore(req: {
 }): Promise<string> {
   const path = 'verificationRequests';
   try {
-    const cleanDocName = (req.documentName || 'Verification Document').trim().slice(0, 256) || 'Verification Document';
+    const cleanDocName = (req.documentName || 'Verification document').trim().slice(0, 256);
+    const cleanDocUrl = sanitizeVerificationDocField(req.documentUrl);
     const docRef = await addDoc(collection(db, path), stripUndefined({
       ...req,
       tutorName: (req.tutorName || '').trim().slice(0, 128),
       university: (req.university || '').trim().slice(0, 256),
       documentName: cleanDocName,
-      documentUrl: req.documentUrl ? req.documentUrl.trim().slice(0, 512) : undefined,
+      documentUrl: cleanDocUrl,
       status: 'pending',
       submittedAt: new Date().toISOString().split('T')[0],
       createdAt: serverTimestamp(),
@@ -1954,6 +2326,15 @@ export async function updateTutorProfileInFirestore(
   return saveTutorProfileInFirestore(tutorId, updates);
 }
 
+export type UploadStage = 'preparing' | 'uploading' | 'saving';
+
+export interface UploadProgressInfo {
+  progress: number;
+  bytesTransferred: number;
+  totalBytes: number;
+  stage: UploadStage;
+}
+
 export function mapStorageError(error: unknown): string {
   const code = (error as { code?: string })?.code || '';
   switch (code) {
@@ -1962,11 +2343,16 @@ export function mapStorageError(error: unknown): string {
     case 'storage/unauthenticated':
       return 'Your login session expired. Please sign in again and retry the upload.';
     case 'storage/canceled':
-      return 'Upload was cancelled. Please try again.';
+      return 'Upload was cancelled or stalled due to slow connection. Please retry.';
     case 'storage/quota-exceeded':
       return 'Cloud Storage quota exceeded. Contact support or upgrade the Firebase Storage plan.';
     case 'storage/retry-limit-exceeded':
-      return 'Network timeout while uploading photo. Check your connection and retry.';
+      return 'Network timeout while uploading file. Check your connection and retry.';
+    case 'storage/bucket-not-found':
+    case 'storage/project-not-found':
+      return 'Firebase Storage bucket is not initialized yet. Enable Storage in the Firebase Console and retry.';
+    case 'storage/invalid-argument':
+      return 'Unsupported file format or size. Please select a valid JPG, PNG, or WebP image.';
     case 'storage/unknown':
       return 'Could not reach Cloud Storage. Ensure Firebase Storage is enabled and CORS/rules are configured.';
     default:
@@ -1974,36 +2360,232 @@ export function mapStorageError(error: unknown): string {
   }
 }
 
-export async function uploadDocumentToStorage(tutorId: string, file: File): Promise<string> {
+function isStorageBucketUnavailableError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code || '';
+  return code === 'storage/bucket-not-found' || code === 'storage/project-not-found' || code === 'storage/unknown';
+}
+
+async function uploadFileResumableToStorage(
+  storagePath: string,
+  fileOrBlob: File | Blob,
+  metadata: { contentType: string; cacheControl?: string; customMetadata?: Record<string, string> },
+  onProgress?: (info: UploadProgressInfo) => void
+): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in with Google before uploading files.');
+  }
+  if (!user.emailVerified) {
+    throw new Error('Please verify your Google account email before uploading files.');
+  }
+
+  // Refresh auth token before starting multipart/resumable Storage session
+  try {
+    await user.getIdToken();
+  } catch (tokenErr) {
+    throw new Error(mapStorageError(tokenErr));
+  }
+
+  const fileRef = ref(storage, storagePath);
+  const totalSize = Math.max(1, fileOrBlob.size || 1);
+
+  return await new Promise<string>((resolve, reject) => {
+    const task = uploadBytesResumable(fileRef, fileOrBlob, metadata);
+    let lastBytesTransferred = -1;
+    let settled = false;
+
+    const clearWatchdog = () => {
+      if (stallTimer !== undefined) {
+        clearTimeout(stallTimer);
+        stallTimer = undefined;
+      }
+    };
+
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    const resetStallWatchdog = () => {
+      clearWatchdog();
+      stallTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          task.cancel();
+        } catch {
+          // ignore cancel errors
+        }
+        reject(new Error('Upload stalled due to weak network connection. Please tap Retry Upload.'));
+      }, 25000);
+    };
+
+    resetStallWatchdog();
+
+    task.on(
+      'state_changed',
+      (snapshot: UploadTaskSnapshot) => {
+        if (settled) return;
+        if (snapshot.bytesTransferred > lastBytesTransferred) {
+          lastBytesTransferred = snapshot.bytesTransferred;
+          resetStallWatchdog();
+        }
+        const rawPct = Math.round((snapshot.bytesTransferred / Math.max(1, snapshot.totalBytes || totalSize)) * 100);
+        // Scale upload byte progress across 12%..92% so preparing (0..12%) & saving (92..100%) stay smooth
+        const scaledPct = Math.min(92, Math.max(12, 12 + Math.round(rawPct * 0.8)));
+        onProgress?.({
+          progress: scaledPct,
+          bytesTransferred: snapshot.bytesTransferred,
+          totalBytes: snapshot.totalBytes || totalSize,
+          stage: 'uploading'
+        });
+      },
+      (storageError) => {
+        if (settled) return;
+        settled = true;
+        clearWatchdog();
+        reject(storageError);
+      },
+      async () => {
+        if (settled) return;
+        clearWatchdog();
+        try {
+          onProgress?.({
+            progress: 95,
+            bytesTransferred: totalSize,
+            totalBytes: totalSize,
+            stage: 'saving'
+          });
+          const url = await withPromiseTimeout(
+            getDownloadURL(task.snapshot.ref),
+            10000,
+            'Cloud Storage download URL'
+          );
+          if (!url || !/^https?:\/\//i.test(url)) {
+            throw new Error('Cloud Storage returned an invalid download URL.');
+          }
+          settled = true;
+          resolve(url);
+        } catch (urlErr) {
+          settled = true;
+          reject(urlErr);
+        }
+      }
+    );
+  });
+}
+
+export async function uploadDocumentToStorage(
+  tutorId: string,
+  file: File,
+  onProgress?: (info: UploadProgressInfo) => void
+): Promise<string> {
+  onProgress?.({
+    progress: 8,
+    bytesTransferred: 0,
+    totalBytes: Math.max(1, file.size),
+    stage: 'preparing'
+  });
+
   const prepared = await prepareDocumentFileForUpload(file);
   const ext = prepared.contentType === 'application/pdf' ? 'pdf' : 'jpg';
   const safeStem = (file.name || 'document')
     .replace(/\.[^.]+$/, '')
     .replace(/[^a-zA-Z0-9._\-]/g, '_')
     .slice(0, 40) || 'document';
-  const fileRef = ref(storage, `verifications/${tutorId}/${Date.now()}_${safeStem}.${ext}`);
+  const storagePath = `verifications/${tutorId}/${Date.now()}_${safeStem}.${ext}`;
+
   try {
-    const uploadResult = await uploadBytes(fileRef, prepared.file, {
-      contentType: prepared.contentType
-    });
-    return await getDownloadURL(uploadResult.ref);
-  } catch (err) {
-    throw new Error(mapStorageError(err));
+    return await uploadFileResumableToStorage(
+      storagePath,
+      prepared.file,
+      {
+        contentType: prepared.contentType,
+        customMetadata: {
+          uploadedBy: tutorId,
+          originalName: (file.name || 'document').slice(0, 100)
+        }
+      },
+      onProgress
+    );
+  } catch (storageErr) {
+    if (isStorageBucketUnavailableError(storageErr)) {
+      console.warn('Cloud Storage bucket unreachable for document upload; attempting bounded compact fallback:', storageErr);
+      try {
+        onProgress?.({
+          progress: 70,
+          bytesTransferred: prepared.file.size,
+          totalBytes: prepared.file.size,
+          stage: 'uploading'
+        });
+        const compactDoc = await fileToCompactDocumentDataUrl(file);
+        onProgress?.({
+          progress: 95,
+          bytesTransferred: prepared.file.size,
+          totalBytes: prepared.file.size,
+          stage: 'saving'
+        });
+        return compactDoc;
+      } catch (fallbackErr) {
+        throw new Error(
+          fallbackErr instanceof Error ? fallbackErr.message : mapStorageError(storageErr)
+        );
+      }
+    }
+    throw new Error(mapStorageError(storageErr));
   }
 }
 
-export async function uploadAvatarToStorage(userId: string, file: File): Promise<string> {
+export async function uploadAvatarToStorage(
+  userId: string,
+  file: File,
+  onProgress?: (info: UploadProgressInfo) => void
+): Promise<string> {
+  onProgress?.({
+    progress: 8,
+    bytesTransferred: 0,
+    totalBytes: Math.max(1, file.size),
+    stage: 'preparing'
+  });
+
   const prepared = await prepareAvatarImageFile(file);
   const ext = prepared.type === 'image/png' ? 'png' : prepared.type === 'image/webp' ? 'webp' : 'jpg';
-  const fileRef = ref(storage, `avatars/${userId}/${Date.now()}.${ext}`);
+  const storagePath = `avatars/${userId}/${Date.now()}.${ext}`;
+
   try {
-    const uploadResult = await uploadBytes(fileRef, prepared, {
-      contentType: prepared.type,
-      cacheControl: 'public,max-age=31536000'
-    });
-    return await getDownloadURL(uploadResult.ref);
-  } catch (err) {
-    throw new Error(mapStorageError(err));
+    return await uploadFileResumableToStorage(
+      storagePath,
+      prepared,
+      {
+        contentType: prepared.type,
+        cacheControl: 'public,max-age=31536000',
+        customMetadata: {
+          uploadedBy: userId
+        }
+      },
+      onProgress
+    );
+  } catch (storageErr) {
+    if (isStorageBucketUnavailableError(storageErr)) {
+      console.warn('Cloud Storage bucket unreachable for avatar upload; attempting bounded compact fallback:', storageErr);
+      try {
+        onProgress?.({
+          progress: 70,
+          bytesTransferred: prepared.size,
+          totalBytes: prepared.size,
+          stage: 'uploading'
+        });
+        const compactDataUrl = await fileToCompactAvatarDataUrl(file);
+        onProgress?.({
+          progress: 95,
+          bytesTransferred: prepared.size,
+          totalBytes: prepared.size,
+          stage: 'saving'
+        });
+        return compactDataUrl;
+      } catch (fallbackErr) {
+        throw new Error(
+          fallbackErr instanceof Error ? fallbackErr.message : mapStorageError(storageErr)
+        );
+      }
+    }
+    throw new Error(mapStorageError(storageErr));
   }
 }
 
@@ -2029,32 +2611,74 @@ export async function persistUserAvatarInFirestore(
   photoUrl: string,
   previousPhotoUrl?: string | null
 ): Promise<void> {
-  const cleanPhotoUrl = photoUrl.trim().slice(0, 512);
-  if (!uid || !cleanPhotoUrl) return;
+  const cleanPhotoUrl = sanitizePublicAvatarField(photoUrl);
+  if (!uid || !cleanPhotoUrl) {
+    throw new Error('Could not prepare a valid image URL for profile storage.');
+  }
 
   const userRef = doc(db, 'users', uid);
   const tutorRef = doc(db, 'tutorProfiles', uid);
   try {
     const [userSnap, tutorSnap] = await Promise.all([getDoc(userRef), getDoc(tutorRef)]);
-    const ops: Promise<void>[] = [];
-    if (userSnap.exists()) {
-      ops.push(
-        updateDoc(userRef, {
-          photoURL: cleanPhotoUrl,
-          updatedAt: serverTimestamp()
-        })
-      );
-    }
+
     if (tutorSnap.exists()) {
-      ops.push(
-        updateDoc(tutorRef, {
-          avatar: cleanPhotoUrl,
-          profilePhotoURL: cleanPhotoUrl,
+      const tData = tutorSnap.data() || {};
+      const tutorPatch: Record<string, any> = {
+        avatar: cleanPhotoUrl,
+        profilePhotoURL: cleanPhotoUrl,
+        updatedAt: serverTimestamp()
+      };
+      if (!(tData.createdAt instanceof Timestamp)) {
+        tutorPatch.createdAt = serverTimestamp();
+      }
+      if (typeof tData.rating !== 'number') tutorPatch.rating = 0;
+      if (typeof tData.reviewCount !== 'number') tutorPatch.reviewCount = 0;
+      if (typeof tData.completedTuitionsCount !== 'number') tutorPatch.completedTuitionsCount = 0;
+      if (typeof tData.isFeatured !== 'boolean') tutorPatch.isFeatured = false;
+      if (!Array.isArray(tData.badges)) tutorPatch.badges = [];
+      if (!tData.verification || typeof tData.verification !== 'object') {
+        tutorPatch.verification = {
+          identity: { status: 'unverified' },
+          institution: { status: 'unverified' },
+          qualification: { status: 'unverified' }
+        };
+      }
+      await updateDoc(tutorRef, tutorPatch);
+    }
+
+    if (userSnap.exists()) {
+      const uData = userSnap.data() || {};
+      await updateDoc(
+        userRef,
+        stripUndefined({
+          photoURL: cleanPhotoUrl,
+          ...(uData.createdAt instanceof Timestamp ? {} : { createdAt: serverTimestamp() }),
+          updatedAt: serverTimestamp()
+        })
+      );
+    } else if (auth.currentUser?.uid === uid) {
+      await setDoc(
+        userRef,
+        stripUndefined({
+          uid,
+          name: (auth.currentUser.displayName || 'FeLoW WebStaR User').trim().slice(0, 128),
+          email: (auth.currentUser.email || '').trim().slice(0, 128),
+          phone: (auth.currentUser.phoneNumber || '').trim().slice(0, 32),
+          whatsappNumber: (auth.currentUser.phoneNumber || '').trim().slice(0, 32),
+          photoURL: cleanPhotoUrl,
+          activeRole: tutorSnap.exists() ? 'tutor' : 'learner',
+          availableRoles: [tutorSnap.exists() ? 'tutor' : 'learner'],
+          learnerSubtype: 'guardian',
+          division: 'Dhaka',
+          district: 'Dhaka',
+          area: 'Dhanmondi',
+          phoneVisibility: false,
+          accountStatus: 'active',
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp()
         })
       );
     }
-    await Promise.all(ops);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
   }
@@ -2130,6 +2754,32 @@ export async function deleteUserAccountFromFirebase(): Promise<void> {
     deleteDocsFromQuery(query(collection(db, 'tutorProfiles', uid, 'reviews'), limit(200)))
   ]);
 
+  // 2b. Clean up deduplicated audience role registration & decrement public stats atomically
+  try {
+    const regRef = doc(db, 'userRoleRegistrations', uid);
+    const statsRef = doc(db, 'publicStats', 'marketplace');
+    const [regSnap, statsSnap] = await Promise.all([getDoc(regRef), getDoc(statsRef)]);
+    if (regSnap.exists()) {
+      const reg = regSnap.data();
+      const prevTutor = reg.isTutor === true ? 1 : 0;
+      const prevGuardian = reg.learnerSubtype === 'guardian' ? 1 : 0;
+      const prevStudent = reg.learnerSubtype === 'student' ? 1 : 0;
+      const batch = writeBatch(db);
+      batch.delete(regRef);
+      if (statsSnap.exists()) {
+        batch.update(statsRef, {
+          tutorCount: increment(-prevTutor),
+          guardianCount: increment(-prevGuardian),
+          studentCount: increment(-prevStudent),
+          updatedAt: serverTimestamp()
+        });
+      }
+      await batch.commit();
+    }
+  } catch (statsErr) {
+    console.warn('Non-blocking stats cleanup warning:', statsErr);
+  }
+
   // 3. Delete tutor profile, tutor private contact, learner profile, and root user record
   await Promise.all([
     deleteDoc(doc(db, 'tutorProfiles', uid, 'private', 'contact')).catch(() => undefined),
@@ -2151,6 +2801,109 @@ export async function deleteUserAccountFromFirebase(): Promise<void> {
       throw err;
     }
   }
+}
+
+export async function adminDeleteUserAccountInFirestore(targetUid: string): Promise<void> {
+  const adminUser = auth.currentUser;
+  const cleanTargetUid = (targetUid || '').trim();
+  if (!adminUser || !adminUser.emailVerified) {
+    throw new Error('Please sign in with an admin account to delete users.');
+  }
+  if (!cleanTargetUid) {
+    throw new Error('Invalid user account ID.');
+  }
+  if (cleanTargetUid === adminUser.uid) {
+    throw new Error('Admin account cannot be deleted.');
+  }
+
+  const [targetUserSnap, targetTutorSnap, targetLearnerSnap] = await Promise.all([
+    getDoc(doc(db, 'users', cleanTargetUid)).catch(() => null),
+    getDoc(doc(db, 'tutorProfiles', cleanTargetUid)).catch(() => null),
+    getDoc(doc(db, 'learnerProfiles', cleanTargetUid)).catch(() => null)
+  ]);
+
+  const targetUserData = targetUserSnap?.exists() ? targetUserSnap.data() || {} : {};
+  const targetTutorData = targetTutorSnap?.exists() ? targetTutorSnap.data() || {} : {};
+  const targetLearnerData = targetLearnerSnap?.exists() ? targetLearnerSnap.data() || {} : {};
+
+  if (
+    isHiddenAdminEmail(targetUserData.email) ||
+    isHiddenAdminEmail(targetTutorData.email) ||
+    isHiddenAdminName(targetUserData.name) ||
+    isHiddenAdminName(targetTutorData.name) ||
+    isHiddenAdminName(targetLearnerData.name) ||
+    targetUserData.activeRole === 'admin'
+  ) {
+    throw new Error('The protected admin account cannot be deleted.');
+  }
+
+  // 1. Delete user's tuition posts and their private contact subdocs
+  try {
+    const postsSnap = await getDocs(
+      query(collection(db, 'tuitionPosts'), where('learnerId', '==', cleanTargetUid), limit(200))
+    );
+    for (const postDoc of postsSnap.docs) {
+      await deleteDoc(doc(db, 'tuitionPosts', postDoc.id, 'private', 'contact')).catch(() => undefined);
+      await deleteDoc(postDoc.ref).catch(() => undefined);
+    }
+  } catch (err) {
+    console.warn('Admin delete tuitionPosts cleanup warning:', err);
+  }
+
+  // 2. Delete all scoped records & subcollections owned by or targeting this user
+  await Promise.all([
+    deleteDocsFromQuery(query(collection(db, 'tutorFavourites'), where('userId', '==', cleanTargetUid), limit(200))),
+    deleteDocsFromQuery(query(collection(db, 'tutorFavourites'), where('tutorId', '==', cleanTargetUid), limit(200))),
+    deleteDocsFromQuery(query(collection(db, 'savedTuitions'), where('userId', '==', cleanTargetUid), limit(200))),
+    deleteDocsFromQuery(query(collection(db, 'notifications'), where('userId', '==', cleanTargetUid), limit(200))),
+    deleteDocsFromQuery(query(collection(db, 'applications'), where('tutorId', '==', cleanTargetUid), limit(200))),
+    deleteDocsFromQuery(query(collection(db, 'applications'), where('learnerId', '==', cleanTargetUid), limit(200))),
+    deleteDocsFromQuery(query(collection(db, 'invitations'), where('tutorId', '==', cleanTargetUid), limit(200))),
+    deleteDocsFromQuery(query(collection(db, 'invitations'), where('learnerId', '==', cleanTargetUid), limit(200))),
+    deleteDocsFromQuery(query(collection(db, 'verificationRequests'), where('tutorId', '==', cleanTargetUid), limit(100))),
+    deleteDocsFromQuery(query(collection(db, 'reports'), where('reportedById', '==', cleanTargetUid), limit(100))),
+    deleteDocsFromQuery(query(collection(db, 'reports'), where('targetId', '==', cleanTargetUid), limit(100))),
+    deleteDocsFromQuery(query(collection(db, 'pushSubscriptions'), where('userId', '==', cleanTargetUid), limit(50))),
+    deleteDocsFromQuery(query(collection(db, 'tutorProfiles', cleanTargetUid, 'reviews'), limit(200))),
+    deleteDocsFromQuery(query(collection(db, 'tutorProfiles', cleanTargetUid, 'profileViews'), limit(300)))
+  ]);
+
+  // 3. Clean up role registration & decrement live publicStats counters safely
+  try {
+    const regRef = doc(db, 'userRoleRegistrations', cleanTargetUid);
+    const statsRef = doc(db, 'publicStats', 'marketplace');
+    const [regSnap, statsSnap] = await Promise.all([getDoc(regRef), getDoc(statsRef)]);
+    if (regSnap.exists()) {
+      const reg = regSnap.data();
+      const prevTutor = reg.isTutor === true ? 1 : 0;
+      const prevGuardian = reg.learnerSubtype === 'guardian' ? 1 : 0;
+      const prevStudent = reg.learnerSubtype === 'student' ? 1 : 0;
+      const batch = writeBatch(db);
+      batch.delete(regRef);
+      if (statsSnap.exists()) {
+        const curStats = statsSnap.data() || {};
+        batch.set(statsRef, {
+          tutorCount: Math.max(0, Number(curStats.tutorCount || 0) - prevTutor),
+          guardianCount: Math.max(0, Number(curStats.guardianCount || 0) - prevGuardian),
+          studentCount: Math.max(0, Number(curStats.studentCount || 0) - prevStudent),
+          updatedAt: serverTimestamp()
+        });
+      }
+      await batch.commit();
+    }
+  } catch (statsErr) {
+    console.warn('Admin delete stats cleanup warning:', statsErr);
+  }
+
+  // 4. Delete tutor profile, private contact, learner profile, and root user account document
+  await Promise.all([
+    deleteDoc(doc(db, 'tutorProfiles', cleanTargetUid, 'private', 'contact')).catch(() => undefined),
+    deleteDoc(doc(db, 'tutorProfiles', cleanTargetUid)).catch(() => undefined),
+    deleteDoc(doc(db, 'learnerProfiles', cleanTargetUid)).catch(() => undefined),
+    deleteDoc(doc(db, 'users', cleanTargetUid)).catch(() => undefined)
+  ]);
+
+  tutorContactCache.delete(cleanTargetUid);
 }
 
 // -------------------------------------------------------------
@@ -2192,7 +2945,7 @@ export async function savePushSubscriptionInFirestore(
     const existingSnap = await getDoc(subRef);
     const payload: Record<string, unknown> = {
       userId: uid,
-      endpoint: subscription.endpoint.slice(0, 1024),
+      endpoint: subscription.endpoint.slice(0, 2048),
       keys: {
         p256dh: subscription.keys.p256dh.slice(0, 256),
         auth: subscription.keys.auth.slice(0, 128)
@@ -2202,7 +2955,15 @@ export async function savePushSubscriptionInFirestore(
     if (userAgent) payload.userAgent = userAgent;
 
     if (existingSnap.exists()) {
-      await updateDoc(subRef, payload);
+      const existingData = existingSnap.data() || {};
+      if (existingData.createdAt instanceof Timestamp) {
+        await updateDoc(subRef, payload);
+      } else {
+        await updateDoc(subRef, {
+          ...payload,
+          createdAt: serverTimestamp()
+        });
+      }
     } else {
       await setDoc(subRef, {
         ...payload,
@@ -2292,6 +3053,350 @@ export async function recordTutorProfileViewInFirestore(
   } catch (error) {
     recordedProfileViewsToday.delete(dedupeKey);
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// -------------------------------------------------------------
+// Public Marketplace Audience Counters (Deduplicated & Atomic)
+// -------------------------------------------------------------
+
+export async function syncMarketplaceUserRoleInFirestore(
+  uid: string,
+  opts: { markTutor?: boolean; learnerSubtype?: 'student' | 'guardian' }
+): Promise<void> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) {
+    return;
+  }
+  try {
+    const regRef = doc(db, 'userRoleRegistrations', uid);
+    const statsRef = doc(db, 'publicStats', 'marketplace');
+    const [regSnap, statsSnap] = await Promise.all([getDoc(regRef), getDoc(statsRef)]);
+
+    const prevData = regSnap.exists() ? regSnap.data() : null;
+    const prevIsTutor = prevData?.isTutor === true;
+    const prevSubtype: 'student' | 'guardian' | 'none' =
+      prevData?.learnerSubtype === 'student' || prevData?.learnerSubtype === 'guardian'
+        ? prevData.learnerSubtype
+        : 'none';
+
+    const nextIsTutor = Boolean(prevIsTutor || opts.markTutor);
+    // Mutual exclusion matching AdminDashboard: tutors are counted exclusively as tutors.
+    const nextSubtype: 'student' | 'guardian' | 'none' = nextIsTutor
+      ? 'none'
+      : opts.learnerSubtype
+        ? opts.learnerSubtype
+        : prevSubtype === 'student' || prevSubtype === 'guardian'
+          ? prevSubtype
+          : 'guardian';
+
+    const prevTutorInt = prevIsTutor ? 1 : 0;
+    const nextTutorInt = nextIsTutor ? 1 : 0;
+    const prevGuardianInt = !prevIsTutor && prevSubtype === 'guardian' ? 1 : 0;
+    const nextGuardianInt = !nextIsTutor && nextSubtype === 'guardian' ? 1 : 0;
+    const prevStudentInt = !prevIsTutor && prevSubtype === 'student' ? 1 : 0;
+    const nextStudentInt = !nextIsTutor && nextSubtype === 'student' ? 1 : 0;
+
+    if (
+      regSnap.exists() &&
+      statsSnap.exists() &&
+      prevIsTutor === nextIsTutor &&
+      prevSubtype === nextSubtype &&
+      prevTutorInt === nextTutorInt &&
+      prevGuardianInt === nextGuardianInt &&
+      prevStudentInt === nextStudentInt
+    ) {
+      return;
+    }
+
+    const batch = writeBatch(db);
+    if (regSnap.exists()) {
+      batch.update(regRef, {
+        isTutor: nextIsTutor,
+        learnerSubtype: nextSubtype,
+        updatedAt: serverTimestamp()
+      });
+    } else {
+      batch.set(regRef, {
+        uid,
+        isTutor: nextIsTutor,
+        learnerSubtype: nextSubtype,
+        updatedAt: serverTimestamp()
+      });
+    }
+
+    if (statsSnap.exists()) {
+      const deltaTutor = nextTutorInt - (prevData?.isTutor === true ? 1 : 0);
+      const deltaGuardian = nextGuardianInt - (prevData?.learnerSubtype === 'guardian' ? 1 : 0);
+      const deltaStudent = nextStudentInt - (prevData?.learnerSubtype === 'student' ? 1 : 0);
+      if (deltaTutor !== 0 || deltaGuardian !== 0 || deltaStudent !== 0) {
+        batch.update(statsRef, {
+          tutorCount: increment(deltaTutor),
+          guardianCount: increment(deltaGuardian),
+          studentCount: increment(deltaStudent),
+          updatedAt: serverTimestamp()
+        });
+      }
+    } else {
+      batch.set(statsRef, {
+        tutorCount: nextTutorInt,
+        guardianCount: nextGuardianInt,
+        studentCount: nextStudentInt,
+        updatedAt: serverTimestamp()
+      });
+    }
+
+    await batch.commit();
+  } catch (err) {
+    console.warn('Non-blocking marketplace role counter sync skipped:', err);
+  }
+}
+
+export async function reconcileMarketplaceStatsInFirestore(
+  stats: Omit<MarketplaceStats, 'updatedAt'>
+): Promise<void> {
+  if (!auth.currentUser) return;
+  try {
+    const cleanStats = {
+      tutorCount: Math.max(0, Math.round(Number(stats.tutorCount) || 0)),
+      guardianCount: Math.max(0, Math.round(Number(stats.guardianCount) || 0)),
+      studentCount: Math.max(0, Math.round(Number(stats.studentCount) || 0)),
+      updatedAt: serverTimestamp()
+    };
+    await setDoc(doc(db, 'publicStats', 'marketplace'), cleanStats);
+  } catch (err) {
+    console.warn('reconcileMarketplaceStatsInFirestore warning:', err);
+  }
+}
+
+export async function reconcileMarketplaceDirectoryAndStatsInFirestore(
+  users: UserAccount[],
+  tutorProfiles: TutorProfile[],
+  learnerProfiles: LearnerProfile[]
+): Promise<void> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  try {
+    const hiddenAdminUids = collectHiddenAdminUids(users, tutorProfiles, learnerProfiles);
+    const visibleUsers = users.filter(u => !hiddenAdminUids.has(u.id) && !isHiddenAdminAccount(u));
+    const visibleTutorProfiles = tutorProfiles.filter(t => {
+      const tid = t.uid || t.id;
+      return !hiddenAdminUids.has(tid) && !isHiddenAdminAccount(t);
+    });
+    const visibleLearnerProfiles = learnerProfiles.filter(l => !hiddenAdminUids.has(l.uid));
+
+    const existingTutorUidSet = new Set<string>();
+    visibleTutorProfiles.forEach(t => {
+      const tid = t.uid || t.id;
+      if (tid) existingTutorUidSet.add(tid);
+    });
+
+    const missingTutorBackfills: TutorProfile[] = [];
+    const pendingTutorVisibilityPatches: string[] = [];
+
+    visibleTutorProfiles.forEach(t => {
+      const tid = t.uid || t.id;
+      if (tid && t.profileVisibility !== 'public' && t.profileVisibility !== 'hidden') {
+        pendingTutorVisibilityPatches.push(tid);
+      }
+    });
+
+    visibleUsers.forEach(u => {
+      if (!u.id) return;
+      const hasTutorRole =
+        u.role === 'tutor' ||
+        (Array.isArray(u.availableRoles) && u.availableRoles.includes('tutor'));
+      if (hasTutorRole && !existingTutorUidSet.has(u.id)) {
+        existingTutorUidSet.add(u.id);
+        missingTutorBackfills.push({
+          id: u.id,
+          uid: u.id,
+          name: (u.name || 'Tutor').trim().slice(0, 128) || 'Tutor',
+          gender: 'Male',
+          avatar: sanitizePublicAvatarField(u.avatar) || DEFAULT_PLACEHOLDER_AVATAR,
+          profilePhotoURL: sanitizePublicAvatarField(u.avatar) || DEFAULT_PLACEHOLDER_AVATAR,
+          headline: '',
+          bio: '',
+          university: u.university || '',
+          degree: '',
+          department: u.department || '',
+          academicYear: u.academicYear || '',
+          passingYear: '',
+          gpa: '',
+          division: u.division || 'Dhaka',
+          district: u.district || 'Dhaka',
+          preferredAreas: u.area ? [u.area] : [],
+          mediums: ['Bangla Medium'],
+          classes: [],
+          subjects: [],
+          tuitionTypes: ['Home Tuition'],
+          expectedSalaryMin: 5000,
+          expectedSalaryMax: 10000,
+          daysPerWeek: [3],
+          experienceYears: 0,
+          verification: {
+            identity: { status: 'unverified' },
+            institution: { status: 'unverified' },
+            qualification: { status: 'unverified' }
+          },
+          badges: [],
+          rating: 0,
+          reviewCount: 0,
+          completedTuitionsCount: 0,
+          isFeatured: false,
+          phone: '',
+          whatsappConsent: true,
+          whatsappPublic: false,
+          profileVisibility: 'public',
+          contactVisibility: 'authenticated',
+          isPublished: false,
+          email: u.email || '',
+          availability: 'Available Now',
+          teachingStyleSummary: '',
+          profileCompletion: 20,
+          reviews: []
+        });
+      }
+    });
+
+    const allTutorProfilesForCounting = [...visibleTutorProfiles, ...missingTutorBackfills];
+    const computed = computeMarketplaceAudienceCounts(
+      visibleUsers,
+      allTutorProfilesForCounting,
+      visibleLearnerProfiles
+    );
+    const statsRef = doc(db, 'publicStats', 'marketplace');
+    const [statsSnap, regsSnap] = await Promise.all([
+      getDoc(statsRef),
+      getDocs(collection(db, 'userRoleRegistrations'))
+    ]);
+
+    const currentStats = statsSnap.exists() ? statsSnap.data() || {} : null;
+    const statsNeedUpdate =
+      !currentStats ||
+      Number(currentStats.tutorCount) !== computed.tutorCount ||
+      Number(currentStats.guardianCount) !== computed.guardianCount ||
+      Number(currentStats.studentCount) !== computed.studentCount;
+
+    const existingRegMap = new Map<string, { isTutor: boolean; learnerSubtype: string }>();
+    regsSnap.docs.forEach(d => {
+      const data = d.data() || {};
+      existingRegMap.set(d.id, {
+        isTutor: data.isTutor === true,
+        learnerSubtype: String(data.learnerSubtype || 'none')
+      });
+    });
+
+    const desiredUidSet = new Set(computed.registrations.map(r => r.uid));
+    const pendingOps: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+
+    missingTutorBackfills.forEach(t => {
+      const targetUid = t.uid || t.id;
+      const safePhoto = sanitizePublicAvatarField(t.avatar);
+      pendingOps.push(batch => {
+        batch.set(
+          doc(db, 'tutorProfiles', targetUid),
+          stripUndefined({
+            uid: targetUid,
+            name: t.name,
+            gender: 'Male',
+            ...(safePhoto ? { avatar: safePhoto, profilePhotoURL: safePhoto } : {}),
+            university: '',
+            department: '',
+            division: t.division || 'Dhaka',
+            district: t.district || 'Dhaka',
+            preferredAreas: t.preferredAreas || [],
+            mediums: ['Bangla Medium'],
+            classes: [],
+            subjects: [],
+            tuitionTypes: ['Home Tuition'],
+            expectedSalaryMin: 5000,
+            expectedSalaryMax: 10000,
+            daysPerWeek: [3],
+            experienceYears: 0,
+            whatsappConsent: true,
+            whatsappPublic: false,
+            profileVisibility: 'public',
+            contactVisibility: 'authenticated',
+            isPublished: false,
+            availability: 'Available Now',
+            profileCompletion: 20,
+            rating: 0,
+            reviewCount: 0,
+            completedTuitionsCount: 0,
+            isFeatured: false,
+            badges: [],
+            verification: {
+              identity: { status: 'unverified' },
+              institution: { status: 'unverified' },
+              qualification: { status: 'unverified' }
+            },
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+          })
+        );
+      });
+    });
+
+    pendingTutorVisibilityPatches.forEach(tid => {
+      pendingOps.push(batch => {
+        batch.update(doc(db, 'tutorProfiles', tid), {
+          profileVisibility: 'public',
+          updatedAt: serverTimestamp()
+        });
+      });
+    });
+
+    if (statsNeedUpdate) {
+      pendingOps.push(batch => {
+        batch.set(statsRef, {
+          tutorCount: computed.tutorCount,
+          guardianCount: computed.guardianCount,
+          studentCount: computed.studentCount,
+          updatedAt: serverTimestamp()
+        });
+      });
+    }
+
+    computed.registrations.forEach(entry => {
+      const regRef = doc(db, 'userRoleRegistrations', entry.uid);
+      const prev = existingRegMap.get(entry.uid);
+      if (!prev) {
+        pendingOps.push(batch => {
+          batch.set(regRef, {
+            uid: entry.uid,
+            isTutor: entry.isTutor,
+            learnerSubtype: entry.learnerSubtype,
+            updatedAt: serverTimestamp()
+          });
+        });
+      } else if (prev.isTutor !== entry.isTutor || prev.learnerSubtype !== entry.learnerSubtype) {
+        pendingOps.push(batch => {
+          batch.update(regRef, {
+            isTutor: entry.isTutor,
+            learnerSubtype: entry.learnerSubtype,
+            updatedAt: serverTimestamp()
+          });
+        });
+      }
+    });
+
+    regsSnap.docs.forEach(d => {
+      if (!desiredUidSet.has(d.id)) {
+        pendingOps.push(batch => {
+          batch.delete(doc(db, 'userRoleRegistrations', d.id));
+        });
+      }
+    });
+
+    if (pendingOps.length === 0) return;
+
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < pendingOps.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      pendingOps.slice(i, i + CHUNK_SIZE).forEach(applyOp => applyOp(batch));
+      await batch.commit();
+    }
+  } catch (err) {
+    console.warn('reconcileMarketplaceDirectoryAndStatsInFirestore warning:', err);
   }
 }
 

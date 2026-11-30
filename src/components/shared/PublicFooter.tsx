@@ -214,6 +214,15 @@ export const PublicFooter: React.FC = () => {
               </li>
               <li>
                 <a
+                  href="/search"
+                  onClick={(e) => navigate(e, 'search')}
+                  className="hover:text-[#EB624B] text-[#18181B] inline-flex items-center gap-1 transition-colors"
+                >
+                  <span>{isBn ? 'টিউটর অ্যাকাউন্ট খুঁজুন' : 'Search Tutor Accounts'}</span>
+                </a>
+              </li>
+              <li>
+                <a
                   href="/tuitions"
                   onClick={(e) => navigate(e, 'tuitions', { tab: 'tuitions' })}
                   className="hover:text-[#EB624B] text-[#18181B] inline-flex items-center gap-1 transition-colors"
@@ -291,6 +300,15 @@ export const PublicFooter: React.FC = () => {
               <span>{isBn ? 'নির্দেশিকা ও তথ্য' : 'Guides & Resources'}</span>
             </div>
             <ul className="space-y-2 font-medium text-[#52525B]">
+              <li>
+                <a
+                  href="/user-manual"
+                  onClick={(e) => navigate(e, 'user-manual')}
+                  className="hover:text-[#EB624B] text-[#18181B] transition-colors"
+                >
+                  {isBn ? 'অফিশিয়াল ইউজার ম্যানুয়াল' : 'User Manual & Guide'}
+                </a>
+              </li>
               <li>
                 <a
                   href="/for-guardians"

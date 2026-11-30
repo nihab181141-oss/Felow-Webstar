@@ -45,7 +45,6 @@ export const Header: React.FC = () => {
     currentRole,
     isAuthenticated,
     openLoginForPortal,
-    setIsUserManualOpen,
     openCreateTuitionModal,
     logoutUser,
     setIsAuthModalOpen,
@@ -54,14 +53,16 @@ export const Header: React.FC = () => {
     markAllNotificationsRead,
     handleNotificationClick,
     browserNotifPermission,
+    isPushEnabled,
+    isPushBusy,
     requestBrowserNotifications,
+    disableBrowserNotifications,
     tutors,
     adminTutorProfiles,
     tuitionPosts,
     viewTutorDetail,
     viewTuitionDetail,
     openAdminUserProfile,
-    setIsTutorSearchOpen,
     language,
     setLanguage
   } = useApp();
@@ -80,7 +81,7 @@ export const Header: React.FC = () => {
   const tutorPool = React.useMemo(() => {
     const poolMap = new Map<string, TutorProfile>();
     tutors.forEach(t => {
-      if (t.isPublished !== false && t.profileVisibility !== 'hidden') {
+      if (t.profileVisibility !== 'hidden') {
         poolMap.set(t.id, t);
       }
     });
@@ -95,9 +96,9 @@ export const Header: React.FC = () => {
   const allMatchingTutors = React.useMemo(() => {
     if (!trimmedQuery) return [];
     return filterAndRankTutors(tutorPool, trimmedQuery, {
-      includeHiddenAndDrafts: currentRole === 'admin'
+      includeHiddenAndDrafts: true
     });
-  }, [trimmedQuery, tutorPool, currentRole]);
+  }, [trimmedQuery, tutorPool]);
 
   const matchingTutorResults = React.useMemo(
     () => allMatchingTutors.slice(0, 8),
@@ -248,6 +249,21 @@ export const Header: React.FC = () => {
               {language === 'bn' ? 'টিউশন' : 'Tuitions'}
             </a>
             <a
+              href="/search"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpenDropdown(null);
+                setMobileDetailOpen(false);
+                setActiveView('search');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className={`hover:text-[#18181B] transition-colors py-1 whitespace-nowrap ${
+                activeView === 'search' ? 'text-[#18181B] font-extrabold underline decoration-[#EB624B] decoration-2 underline-offset-4' : ''
+              }`}
+            >
+              {language === 'bn' ? 'খুঁজুন' : 'Search'}
+            </a>
+            <a
               href="/how-it-works"
               onClick={(e) => {
                 e.preventDefault();
@@ -293,12 +309,14 @@ export const Header: React.FC = () => {
                     } else if (
                       activeView !== 'landing' &&
                       activeView !== 'tutors' &&
-                      activeView !== 'tuitions'
+                      activeView !== 'tuitions' &&
+                      activeView !== 'search'
                     ) {
-                      setIsTutorSearchOpen(true);
+                      setActiveView('search');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
                     } else if (allMatchingTutors.length > 0 && matchingTuitionResults.length === 0) {
-                      setDirectoryTab('tutors');
-                      setActiveView('tutors');
+                      setActiveView('search');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
                     } else {
                       ensureDirectoryView();
                     }
@@ -355,7 +373,8 @@ export const Header: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setIsSearchFocused(false);
-                        setIsTutorSearchOpen(true);
+                        setActiveView('search');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
                       }}
                       className="text-[#C94A35] hover:underline cursor-pointer"
                     >
@@ -423,7 +442,8 @@ export const Header: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setIsSearchFocused(false);
-                        setIsTutorSearchOpen(true);
+                        setActiveView('search');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
                       }}
                       className="text-[#C94A35] hover:underline cursor-pointer"
                     >
@@ -483,12 +503,8 @@ export const Header: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setIsSearchFocused(false);
-                    if (allMatchingTutors.length > matchingTutorResults.length) {
-                      setIsTutorSearchOpen(true);
-                    } else {
-                      setDirectoryTab('tutors');
-                      setActiveView('tutors');
-                    }
+                    setActiveView('search');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
                   className="text-[#C94A35] hover:underline cursor-pointer"
                 >
@@ -612,7 +628,9 @@ export const Header: React.FC = () => {
             type="button"
             onClick={() => {
               setOpenDropdown(null);
-              setIsTutorSearchOpen(true);
+              setMobileDetailOpen(false);
+              setActiveView('search');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             aria-label={language === 'bn' ? 'টিউটর অ্যাকাউন্ট খুঁজুন' : 'Search tutor accounts'}
             className="md:hidden w-10 h-10 rounded-full bg-[#F6F4F3] hover:bg-[#EFEAFF] text-[#18181B] flex items-center justify-center cursor-pointer transition-colors"
@@ -690,32 +708,49 @@ export const Header: React.FC = () => {
                       </div>
                     </div>
 
-                    {browserNotifPermission === 'default' && (
+                    {!isPushEnabled && browserNotifPermission !== 'unsupported' && (
                       <div className="px-4 py-2.5 bg-[#EFEAFF]/65 border-b border-[#E1D8FF] flex items-center justify-between gap-2">
                         <span className="text-[11px] font-medium text-[#18181B]">
-                          {language === 'bn'
-                            ? 'ট্যাবের বাইরেও লাইভ অ্যালার্ট পান'
-                            : 'Get live alerts outside this tab'}
+                          {browserNotifPermission === 'denied'
+                            ? language === 'bn'
+                              ? 'ব্রাউজার সেটিংস থেকে নোটিফিকেশন অনুমোদন করুন'
+                              : 'Blocked in browser — allow in site settings'
+                            : language === 'bn'
+                              ? 'ট্যাবের বাইরেও লাইভ অ্যালার্ট পান'
+                              : 'Turn on live notifications'}
                         </span>
-                        <button
-                          type="button"
-                          onClick={requestBrowserNotifications}
-                          className="h-7 px-3 rounded-full bg-[#18181B] hover:bg-[#27272A] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
-                        >
-                          <BellRing className="w-3 h-3" />
-                          <span>{language === 'bn' ? 'চালু করুন' : 'Enable'}</span>
-                        </button>
+                        {browserNotifPermission !== 'denied' && (
+                          <button
+                            type="button"
+                            disabled={isPushBusy}
+                            onClick={requestBrowserNotifications}
+                            className="h-7 px-3 rounded-full bg-[#18181B] hover:bg-[#27272A] disabled:opacity-60 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            <BellRing className="w-3 h-3" />
+                            <span>{language === 'bn' ? 'চালু করুন' : 'Turn On'}</span>
+                          </button>
+                        )}
                       </div>
                     )}
 
-                    {browserNotifPermission === 'granted' && (
-                      <div className="px-4 py-1.5 bg-[#E8F8EE]/80 border-b border-[#C6EBD5] flex items-center gap-1.5 text-[11px] font-semibold text-[#15803D]">
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {language === 'bn'
-                            ? 'ব্রাউজার ও ইন-অ্যাপ নোটিফিকেশন চালু আছে'
-                            : 'In-app & browser alerts active'}
+                    {isPushEnabled && (
+                      <div className="px-4 py-1.5 bg-[#E8F8EE]/80 border-b border-[#C6EBD5] flex items-center justify-between gap-2 text-[11px] font-semibold text-[#15803D]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {language === 'bn'
+                              ? 'নোটিফিকেশন চালু আছে'
+                              : 'Notifications ON'}
+                          </span>
                         </span>
+                        <button
+                          type="button"
+                          disabled={isPushBusy}
+                          onClick={disableBrowserNotifications}
+                          className="text-[11px] font-bold text-[#166534] hover:underline cursor-pointer disabled:opacity-60"
+                        >
+                          {language === 'bn' ? 'বন্ধ করুন' : 'Turn Off'}
+                        </button>
                       </div>
                     )}
 
@@ -828,7 +863,9 @@ export const Header: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setOpenDropdown(null);
-                        setIsUserManualOpen(true);
+                        setMobileDetailOpen(false);
+                        setActiveView('user-manual');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
                       }}
                       className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-[#FFF6F3] text-sm font-medium text-[#18181B] cursor-pointer"
                     >

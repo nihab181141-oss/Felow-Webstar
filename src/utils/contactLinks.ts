@@ -175,6 +175,16 @@ export function sanitizeSafeHttpUrl(rawUrl?: string): string | null {
   }
 }
 
+export function sanitizeSafeMediaUrl(rawUrl?: string): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (/^data:(image\/(jpeg|jpg|png|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return sanitizeSafeHttpUrl(trimmed);
+}
+
 export function formatBDT(amount?: number): string {
   if (typeof amount !== 'number' || Number.isNaN(amount)) return '৳0';
   return `৳${amount.toLocaleString('en-US')}`;

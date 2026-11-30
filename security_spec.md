@@ -7,7 +7,7 @@
 4. **Admin Email Spoof Prevention**: Bootstrapped admin check (`nihabalmahjabin@gmail.com`) MUST check `request.auth.token.email_verified == true` alongside `exists(/databases/$(database)/documents/admins/$(request.auth.uid))`.
 5. **PII & Tutor Contact Isolation**:
    - `users/{userId}` and `learnerProfiles/{profileId}` contain `email`, `phone`, `whatsappNumber` and are readable ONLY by the document owner or admin.
-   - Public `tutorProfiles/{profileId}` excludes `email`, `phone`, `whatsappNumber`, `normalizedWhatsappNumber`, and `facebookUrl`.
+   - Public `tutorProfiles/{profileId}` excludes `email`, `phone`, `whatsappNumber`, `normalizedWhatsappNumber`, and `facebookUrl`, and is publicly discoverable whenever non-hidden (`profileVisibility == 'public'` or `isPublished == true`).
    - Tutor contact links reside in `tutorProfiles/{profileId}/private/contact`, with `allow list: if false` and `allow get` permitted only for the tutor owner, admin, or authenticated users when `whatsappConsent == true && contactVisibility == 'authenticated'`.
    - Public `tuitionPosts/{postId}` excludes `whatsappNumber` and `detailedAddress`; those reside in `tuitionPosts/{postId}/private/contact` readable ONLY by the post owner, admin, or a tutor whose deterministic application `applications/{postId}_{tutorId}` has status `'shortlisted'`, `'invited'`, or `'accepted'`.
 6. **Deterministic Application Uniqueness & Referential Integrity**:
@@ -16,6 +16,10 @@
    - Incrementing `tuitionPosts/{postId}.totalApplicants` by +1 MUST occur atomically with `existsAfter(/databases/$(database)/documents/applications/$(postId + '_' + request.auth.uid))`.
 7. **Terminal State Locking**: Once a tuition post reaches `'closed'` or an application reaches `'accepted'`, `'rejected'`, or `'withdrawn'`, non-admin clients cannot reopen or mutate it.
 8. **Zero Internal Messaging**: No `conversations` or `messages` collections exist; default-deny catch-all blocks any unmodeled collection. All direct communication happens externally via validated WhatsApp (`https://wa.me/8801XXXXXXXXX`) and Facebook profile links.
+9. **Deduplicated Public Audience Counters (`publicStats/marketplace` & `userRoleRegistrations/{uid}`)**:
+   - Non-admin users can only update `publicStats/marketplace` by the exact `±1` / `0` delta matching their atomic `userRoleRegistrations/{request.auth.uid}` transition (`get`/`getAfter` enforced).
+   - `userRoleRegistrations/{uid}` contains zero PII (`uid`, `isTutor`, `learnerSubtype`, `updatedAt`) and is readable only by the owner or admin.
+10. **Bounded Media Payloads**: Avatar/document fallback DataURLs strictly allow only raster images (`jpeg`/`jpg`/`png`/`webp`, plus `application/pdf` for verification documents) within size caps (`150000` chars for avatars, `380000` chars for verification documents), blocking `data:text/html` and `data:image/svg+xml`.
 
 ---
 

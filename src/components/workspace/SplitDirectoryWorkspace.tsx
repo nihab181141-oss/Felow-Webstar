@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect, useRef, memo } from 'react';
+import React, { useMemo, useState, useEffect, useRef, memo, useCallback } from 'react';
 import {
   ArrowUpRight,
   BadgeCheck,
@@ -105,13 +105,13 @@ const TutorCardItem = memo<TutorCardItemProps>(({
         <img
           src={tutor.profilePhotoURL || tutor.avatar || DEFAULT_PLACEHOLDER_AVATAR}
           alt={`${tutor.name} — ${tutor.university || 'University'} tutor in ${tutor.district}`}
-          width={112}
-          height={128}
+          width={128}
+          height={96}
           referrerPolicy="no-referrer"
           loading={index < 3 ? 'eager' : 'lazy'}
           fetchPriority={index === 0 ? 'high' : undefined}
           decoding="async"
-          className="w-20 h-24 sm:w-28 sm:h-32 rounded-2xl object-cover object-top border border-[#F1E1DC] shrink-0 bg-[#FFF3EF]"
+          className="w-28 min-h-[84px] sm:w-32 sm:min-h-[96px] aspect-[4/3] rounded-2xl object-cover object-top border border-[#F1E1DC] shrink-0 bg-[#FFF3EF]"
         />
 
         <div className="min-w-0 flex-1 space-y-1.5">
@@ -698,7 +698,7 @@ export const SplitDirectoryWorkspace: React.FC = () => {
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasMoreItems, activeFeedLength, visibleCount]);
+  }, [hasMoreItems, activeFeedLength]);
 
   const activeTutor: TutorProfile | null = useMemo(() => {
     if (selectedTutor && filteredTutors.some(t => t.id === selectedTutor.id)) {
@@ -842,6 +842,18 @@ export const SplitDirectoryWorkspace: React.FC = () => {
       showToast('WhatsApp number is not available on this profile yet.', 'info');
     }
   };
+
+  const handlePreviewTutor = useCallback((t: TutorProfile) => {
+    setSelectedTutor(t);
+    setInspectorTab('about');
+  }, []);
+
+  const handleOpenFullTutorProfile = useCallback((t: TutorProfile) => {
+    trackAnalyticsEvent('tutor_profile_view', {
+      district: t.district
+    });
+    viewTutorDetail(t);
+  }, [viewTutorDetail]);
 
   const handleSendInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1603,16 +1615,8 @@ export const SplitDirectoryWorkspace: React.FC = () => {
                     isSelected={activeTutor?.id === tutor.id}
                     isSaved={savedTutorIds.includes(tutor.id)}
                     openingWa={openingWaId === tutor.id}
-                    onPreview={(t) => {
-                      setSelectedTutor(t);
-                      setInspectorTab('about');
-                    }}
-                    onOpenFullProfile={(t) => {
-                      trackAnalyticsEvent('tutor_profile_view', {
-                        district: t.district
-                      });
-                      viewTutorDetail(t);
-                    }}
+                    onPreview={handlePreviewTutor}
+                    onOpenFullProfile={handleOpenFullTutorProfile}
                     onToggleSave={toggleSaveTutor}
                     onWhatsApp={openTutorWhatsApp}
                   />
@@ -1984,7 +1988,7 @@ export const SplitDirectoryWorkspace: React.FC = () => {
                             <ExternalLink className="w-3.5 h-3.5" />
                           </a>
                         ) : (
-                          <span />
+                          <span className="text-[#858585]">Facebook: Not provided</span>
                         )}
                         <button
                           type="button"

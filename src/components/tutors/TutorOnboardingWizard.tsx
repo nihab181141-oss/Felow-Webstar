@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Camera, CheckCircle2, AlertCircle, ArrowLeft, Loader2 } from 'lucide-react';
+import { AlertCircle, ArrowLeft } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { AvatarUploadControl } from '../shared/AvatarUploadControl';
+import { extractFriendlyErrorMessage } from '../../services/firebase';
 import {
   BD_DIVISIONS,
   BD_DISTRICTS_BY_DIVISION,
@@ -36,12 +38,12 @@ export const TutorOnboardingWizard: React.FC = () => {
     updateTutorProfile,
     uploadTutorAvatar,
     setActiveView,
-    showToast
+    showToast,
+    language
   } = useApp();
 
   const [isSaving, setIsSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
-  const [photoError, setPhotoError] = useState('');
   const [saveError, setSaveError] = useState('');
   const [showOptional, setShowOptional] = useState(false);
 
@@ -61,7 +63,6 @@ export const TutorOnboardingWizard: React.FC = () => {
   const [fullName, setFullName] = useState(myTutorProfile?.name || currentUser.name || '');
   const [gender, setGender] = useState<'Male' | 'Female'>(myTutorProfile?.gender || 'Male');
   const [photoUrl, setPhotoUrl] = useState(initialSavedPhoto);
-  const previewObjectUrlRef = useRef<string | null>(null);
   const [whatsappInput, setWhatsappInput] = useState(
     myTutorProfile?.whatsappNumber || currentUser.whatsappNumber || currentUser.phone || ''
   );
@@ -144,42 +145,37 @@ export const TutorOnboardingWizard: React.FC = () => {
     myTutorProfile?.expectedSalaryMax || 10000
   );
 
-  const hydratedProfileKeyRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (previewObjectUrlRef.current) {
-        URL.revokeObjectURL(previewObjectUrlRef.current);
-        previewObjectUrlRef.current = null;
-      }
-    };
-  }, []);
+  const hydratedProfileIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!myTutorProfile) {
       setFullName(prev => prev || currentUser.name || '');
-      if (!uploadingPhoto && !previewObjectUrlRef.current && isPlaceholderAvatar(photoUrl) && !isPlaceholderAvatar(currentUser.avatar)) {
-        setPhotoUrl(currentUser.avatar);
+      if (!uploadingPhoto && !isPlaceholderAvatar(currentUser.avatar)) {
+        setPhotoUrl(prev => (isPlaceholderAvatar(prev) ? currentUser.avatar : prev));
       }
       return;
     }
-    const remotePhoto = myTutorProfile.profilePhotoURL || myTutorProfile.avatar || '';
-    const syncKey = `${myTutorProfile.id}:${myTutorProfile.university || ''}:${remotePhoto}`;
 
-    // Backfill contact inputs safely if private contact resolved slightly after initial mount
+    const remotePhoto = myTutorProfile.profilePhotoURL || myTutorProfile.avatar || '';
+
+    // Backfill contact & photo safely if resolved asynchronously after mount
     if (myTutorProfile.whatsappNumber) {
       setWhatsappInput(prev => prev || myTutorProfile.whatsappNumber || '');
     }
     if (myTutorProfile.facebookUrl) {
       setFacebookInput(prev => prev || myTutorProfile.facebookUrl || '');
     }
+    if (!uploadingPhoto && remotePhoto && !isPlaceholderAvatar(remotePhoto)) {
+      setPhotoUrl(prev => (isPlaceholderAvatar(prev) ? remotePhoto : prev));
+    }
 
-    if (hydratedProfileKeyRef.current === syncKey) return;
-    hydratedProfileKeyRef.current = syncKey;
+    // Hydrate editable fields strictly once per profile ID so photo uploads or typing never get overwritten
+    if (hydratedProfileIdRef.current === myTutorProfile.id) return;
+    hydratedProfileIdRef.current = myTutorProfile.id;
 
     setFullName(myTutorProfile.name || currentUser.name || '');
     if (myTutorProfile.gender) setGender(myTutorProfile.gender);
-    if (!uploadingPhoto && !previewObjectUrlRef.current && remotePhoto && !isPlaceholderAvatar(remotePhoto)) {
+    if (!uploadingPhoto && remotePhoto && !isPlaceholderAvatar(remotePhoto)) {
       setPhotoUrl(remotePhoto);
     }
     if (myTutorProfile.whatsappNumber) setWhatsappInput(myTutorProfile.whatsappNumber);
@@ -210,12 +206,11 @@ export const TutorOnboardingWizard: React.FC = () => {
     if (myTutorProfile.tuitionTypes?.length) setSelectedTuitionTypes(myTutorProfile.tuitionTypes);
     if (myTutorProfile.expectedSalaryMin) setExpectedMin(myTutorProfile.expectedSalaryMin);
     if (myTutorProfile.expectedSalaryMax) setExpectedMax(myTutorProfile.expectedSalaryMax);
-  }, [myTutorProfile, currentUser.name, currentUser.avatar, uploadingPhoto, photoUrl]);
+  }, [myTutorProfile, currentUser.name, currentUser.avatar, uploadingPhoto]);
 
   const normalizedWa = useMemo(() => normalizeBdPhoneForWhatsApp(whatsappInput), [whatsappInput]);
   const validWa = isValidBdWhatsAppNumber(whatsappInput);
   const cleanFb = useMemo(() => sanitizeFacebookUrl(facebookInput), [facebookInput]);
-  const hasRealPhoto = Boolean(photoUrl && !isPlaceholderAvatar(photoUrl));
 
   const draftProfile = useMemo(
     () => ({
@@ -320,46 +315,6 @@ export const TutorOnboardingWizard: React.FC = () => {
     setter(arr.includes(item) ? arr.filter(i => i !== item) : [...arr, item]);
   };
 
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const previousSavedPhoto = photoUrl;
-    setPhotoError('');
-    setUploadingPhoto(true);
-
-    let localPreviewUrl = '';
-    try {
-      localPreviewUrl = URL.createObjectURL(file);
-      if (previewObjectUrlRef.current) {
-        URL.revokeObjectURL(previewObjectUrlRef.current);
-      }
-      previewObjectUrlRef.current = localPreviewUrl;
-      setPhotoUrl(localPreviewUrl);
-    } catch {
-      // Continue without local preview if browser restricts createObjectURL
-    }
-
-    try {
-      const uploadedUrl = await uploadTutorAvatar(file);
-      if (uploadedUrl) {
-        setPhotoUrl(uploadedUrl);
-      }
-    } catch (err: any) {
-      setPhotoUrl(previousSavedPhoto || DEFAULT_PLACEHOLDER_AVATAR);
-      setPhotoError(
-        err?.message || 'Profile photo could not be uploaded. Please choose a JPG, PNG, or WebP photo.'
-      );
-    } finally {
-      if (previewObjectUrlRef.current) {
-        URL.revokeObjectURL(previewObjectUrlRef.current);
-        previewObjectUrlRef.current = null;
-      }
-      e.target.value = '';
-      setUploadingPhoto(false);
-    }
-  };
-
   const handleSave = async (publish: boolean) => {
     setSaveError('');
     if (uploadingPhoto) {
@@ -384,7 +339,12 @@ export const TutorOnboardingWizard: React.FC = () => {
         setActiveView('dashboard');
       }
     } catch (err: any) {
-      setSaveError(err?.message || 'Could not save your tutor profile. Please check your inputs and try again.');
+      setSaveError(
+        extractFriendlyErrorMessage(
+          err,
+          'Could not save your tutor profile. Please check your inputs and try again.'
+        )
+      );
     } finally {
       setIsSaving(false);
     }
@@ -446,61 +406,15 @@ export const TutorOnboardingWizard: React.FC = () => {
             </h2>
           </div>
 
-          <div className="flex items-start gap-4">
-            <div className="relative shrink-0">
-              <img
-                src={photoUrl || DEFAULT_PLACEHOLDER_AVATAR}
-                alt={fullName || 'Tutor'}
-                referrerPolicy="no-referrer"
-                className="w-20 h-20 rounded-full object-cover border-2 border-[#EFEAE7]"
-              />
-              {uploadingPhoto ? (
-                <div className="w-6 h-6 bg-[#18181B] text-white rounded-full absolute bottom-0 right-0 flex items-center justify-center shadow-xs">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                </div>
-              ) : (
-                hasRealPhoto && (
-                  <CheckCircle2 className="w-5 h-5 text-[#15803D] bg-white rounded-full absolute bottom-0 right-0" />
-                )
-              )}
-            </div>
-            <div className="space-y-1.5 min-w-0 flex-1">
-              <div className="font-semibold text-[#18181B]">
-                Profile Photo * {!hasRealPhoto && <span className="text-rose-700">(Upload required)</span>}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-[#DCEBFA] hover:bg-[#CBE0F7] text-[#18181B] font-semibold cursor-pointer transition-colors">
-                  {uploadingPhoto ? (
-                    <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
-                  ) : (
-                    <Camera className="w-4 h-4 shrink-0" />
-                  )}
-                  <span>{uploadingPhoto ? 'Uploading photo...' : hasRealPhoto ? 'Change Photo' : 'Upload Photo'}</span>
-                  <input
-                    type="file"
-                    accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif"
-                    disabled={uploadingPhoto}
-                    onChange={handlePhotoUpload}
-                    className="hidden"
-                  />
-                </label>
-                {hasRealPhoto && !uploadingPhoto && (
-                  <span className="text-[11px] font-semibold text-[#15803D]">
-                    Saved to your account
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-[#6B6B6B]">
-                Supports mobile camera photos, JPG, PNG, and WebP (auto-optimized before upload).
-              </p>
-              {photoError && (
-                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-medium flex items-start gap-1.5">
-                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                  <span>{photoError}</span>
-                </div>
-              )}
-            </div>
-          </div>
+          <AvatarUploadControl
+            currentPhotoUrl={photoUrl}
+            name={fullName || currentUser.name || 'Tutor'}
+            onUpload={uploadTutorAvatar}
+            onUploaded={(url) => setPhotoUrl(url)}
+            onUploadingChange={setUploadingPhoto}
+            required
+            language={language}
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -545,18 +459,18 @@ export const TutorOnboardingWizard: React.FC = () => {
 
             <div>
               <label className="block font-semibold text-[#18181B] mb-1">
-                Facebook Profile Link *
+                Facebook Profile Link (Optional)
               </label>
               <input
                 type="url"
                 value={facebookInput}
                 onChange={(e) => setFacebookInput(e.target.value)}
-                placeholder="https://facebook.com/your.profile"
+                placeholder="https://facebook.com/your.profile (optional)"
                 className="w-full h-10 px-3 rounded-xl bg-[#F6F4F3] border border-[#EAE4E1] text-[#18181B] placeholder:text-[#858585] outline-none focus:bg-white focus:border-[#18181B]"
               />
               {facebookInput && !cleanFb && (
                 <p className="text-[11px] text-rose-700 mt-1">
-                  Enter a valid https://facebook.com/... link.
+                  Enter a valid https://facebook.com/... link, or leave empty.
                 </p>
               )}
             </div>

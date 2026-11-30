@@ -295,6 +295,52 @@ export const SeoHead: React.FC = () => {
           ]
         };
       }
+    } else if (activeView === 'search') {
+      title = 'Search Tutor Accounts in Bangladesh | Find Verified University Tutors | FeLoW WebStaR';
+      description =
+        'Search all registered tutor accounts on FeLoW WebStaR by name, university, subject, or district across Bangladesh.';
+      canonical = `${PRODUCTION_BASE_URL}/search`;
+      jsonLd = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: 'Home', item: `${PRODUCTION_BASE_URL}/` },
+              { '@type': 'ListItem', position: 2, name: 'Search Tutors', item: canonical }
+            ]
+          },
+          {
+            '@type': 'SearchResultsPage',
+            name: title,
+            url: canonical,
+            description
+          }
+        ]
+      };
+    } else if (activeView === 'user-manual') {
+      title = 'User Manual & Guide | Students, Guardians & Tutors | FeLoW WebStaR';
+      description =
+        'Step-by-step official user manual in English and Bangla for students, guardians, and university tutors using FeLoW WebStaR in Bangladesh.';
+      canonical = `${PRODUCTION_BASE_URL}/user-manual`;
+      jsonLd = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: 'Home', item: `${PRODUCTION_BASE_URL}/` },
+              { '@type': 'ListItem', position: 2, name: 'User Manual', item: canonical }
+            ]
+          },
+          {
+            '@type': 'WebPage',
+            name: title,
+            url: canonical,
+            description
+          }
+        ]
+      };
     } else if (activeView === 'for-guardians') {
       title = 'Find a Home or Online Tutor in Bangladesh | Guardian Guide | FeLoW WebStaR';
       description =

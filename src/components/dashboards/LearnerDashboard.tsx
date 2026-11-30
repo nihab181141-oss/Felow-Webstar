@@ -17,6 +17,7 @@ import { TutorPageCard } from '../shared/TutorPageCard';
 import { DeleteAccountSection } from '../shared/DeleteAccountSection';
 import { BrandWordmark } from '../shared/BrandWordmark';
 import { PushNotificationCard } from '../shared/PushNotificationCard';
+import { AvatarUploadControl } from '../shared/AvatarUploadControl';
 import { buildWhatsAppUrl, isValidBdWhatsAppNumber, sanitizeFacebookUrl } from '../../utils/contactLinks';
 import { BD_DISTRICTS_BY_DIVISION, getDivisionByDistrict, getAreasOrUpazilas } from '../../data/bangladeshData';
 import { DEFAULT_PLACEHOLDER_AVATAR, LearnerSubtype } from '../../types';
@@ -39,6 +40,7 @@ export const LearnerDashboard: React.FC = () => {
     deleteTuitionPost,
     updateApplicationStatus,
     saveLearnerProfile,
+    uploadProfileAvatar,
     setIsUserManualOpen,
     viewTutorDetail,
     setIsTutorSearchOpen,
@@ -539,6 +541,17 @@ export const LearnerDashboard: React.FC = () => {
                       {isBn ? 'ব্যক্তিগত ও যোগাযোগের তথ্য' : 'Profile & Contact Settings'}
                     </span>
                   </h2>
+                </div>
+
+                <div className="p-3.5 rounded-[18px] bg-[#F8F6F5] border border-[#EFEAE7]">
+                  <AvatarUploadControl
+                    compact
+                    currentPhotoUrl={currentUser.avatar}
+                    name={name || currentUser.name}
+                    onUpload={uploadProfileAvatar}
+                    language={language}
+                    title={isBn ? 'প্রোফাইল ছবি' : 'Profile Photo'}
+                  />
                 </div>
 
                 <div>

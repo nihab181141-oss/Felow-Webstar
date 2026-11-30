@@ -63,7 +63,6 @@ export const TutorFullProfilePage: React.FC = () => {
     setAuthModalMode,
     submitReport,
     showToast,
-    setIsTutorSearchOpen,
     language
   } = useApp();
 
@@ -263,7 +262,10 @@ export const TutorFullProfilePage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
-              onClick={() => setIsTutorSearchOpen(true)}
+              onClick={() => {
+                setActiveView('search');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
               className="h-10 px-3.5 sm:px-4 rounded-full bg-white/95 hover:bg-white border border-[#EFEAE7] text-[#18181B] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer shadow-2xs"
             >
               <Search className="w-4 h-4 shrink-0" />
@@ -340,6 +342,24 @@ export const TutorFullProfilePage: React.FC = () => {
 
         {/* Identity & Primary CTA Card */}
         <section className="ivory-card p-5 sm:p-7 space-y-5">
+          {tutor.isPublished === false && (
+            <div className="px-4 py-2.5 rounded-2xl bg-[#EFEAFF]/75 border border-[#E1D8FF] text-xs font-semibold text-[#18181B] flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {isBn
+                  ? 'প্রোফাইল সেটআপ চলমান — নিবন্ধিত টিউটরের প্রাথমিক তথ্য এখানে প্রদর্শিত হচ্ছে।'
+                  : 'Profile Setup Pending — Basic registered tutor account details are shown while full details are being completed.'}
+              </span>
+              {isOwnProfile && (
+                <button
+                  type="button"
+                  onClick={() => setActiveView('tutor-onboarding')}
+                  className="text-xs font-bold text-[#EB624B] hover:underline cursor-pointer"
+                >
+                  {isBn ? 'সম্পূর্ণ করুন →' : 'Complete Setup →'}
+                </button>
+              )}
+            </div>
+          )}
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-5">
             <div className="flex flex-col sm:flex-row sm:items-end gap-4 sm:gap-6 min-w-0">
               <img
@@ -695,11 +715,17 @@ export const TutorFullProfilePage: React.FC = () => {
             <div className="ivory-card p-5 sm:p-6 space-y-4 text-sm">
               <div className="p-4 rounded-2xl bg-[#DCEBFA]/75 border border-[#C6DDF5]">
                 <div className="text-xs font-bold text-[#18181B]">Expected Monthly Fee</div>
-                <div className="font-mono text-2xl font-extrabold text-[#18181B] mt-1 tabular-nums">
-                  ৳{tutor.expectedSalaryMin.toLocaleString()}–
-                  {tutor.expectedSalaryMax.toLocaleString()}
-                  <span className="text-xs font-sans font-normal text-[#52525B]"> /month</span>
-                </div>
+                {tutor.expectedSalaryMin > 0 || tutor.expectedSalaryMax > 0 ? (
+                  <div className="font-mono text-2xl font-extrabold text-[#18181B] mt-1 tabular-nums">
+                    ৳{tutor.expectedSalaryMin.toLocaleString()}–
+                    {tutor.expectedSalaryMax.toLocaleString()}
+                    <span className="text-xs font-sans font-normal text-[#52525B]"> /month</span>
+                  </div>
+                ) : (
+                  <div className="font-display text-base font-bold text-[#18181B] mt-1">
+                    {isBn ? 'আলোচনা সাপেক্ষে' : 'Negotiable / Setup pending'}
+                  </div>
+                )}
               </div>
 
               <div className="border-t border-[#F1E1DC] pt-4 space-y-3 text-xs sm:text-sm">
@@ -707,12 +733,12 @@ export const TutorFullProfilePage: React.FC = () => {
                   <MapPin className="w-4 h-4 text-[#F47C68] shrink-0 mt-0.5" />
                   <div>
                     <div className="font-semibold text-[#252525]">
-                      {[tutor.upazila, tutor.district, tutor.division].filter(Boolean).join(', ')}
+                      {[tutor.upazila, tutor.district, tutor.division].filter(Boolean).join(', ') || 'Bangladesh'}
                     </div>
                     <div className="text-[#858585] leading-relaxed mt-0.5">
                       {tutor.preferredAreas.length > 0
                         ? tutor.preferredAreas.join(', ')
-                        : tutor.district}
+                        : tutor.district || 'Nationwide / Online'}
                     </div>
                   </div>
                 </div>
@@ -780,7 +806,7 @@ export const TutorFullProfilePage: React.FC = () => {
                   </button>
                 )}
 
-                {fbUrl && (
+                {fbUrl ? (
                   <a
                     href={fbUrl}
                     target="_blank"
@@ -790,6 +816,10 @@ export const TutorFullProfilePage: React.FC = () => {
                     <span>View Facebook Profile</span>
                     <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                   </a>
+                ) : (
+                  <div className="w-full h-10 px-5 rounded-full bg-[#F6F4F3] text-[#858585] text-xs font-medium flex items-center justify-center">
+                    <span>Facebook: Not provided</span>
+                  </div>
                 )}
 
                 {!isOwnProfile && (

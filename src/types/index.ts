@@ -327,6 +327,13 @@ export interface UserAccount {
 export const DEFAULT_PLACEHOLDER_AVATAR =
   "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' rx='60' fill='%23FFF4EE'/%3E%3Ccircle cx='60' cy='46' r='20' fill='%23FFE6DA' stroke='%23FF6B4A' stroke-width='3'/%3E%3Cpath d='M26 104C29 84 43 74 60 74C77 74 91 84 94 104' fill='%23DCEBFF' stroke='%234D8AF0' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E";
 
+export interface MarketplaceStats {
+  tutorCount: number;
+  guardianCount: number;
+  studentCount: number;
+  updatedAt?: string;
+}
+
 export function isPlaceholderAvatar(url?: string): boolean {
   if (!url || !url.trim()) return true;
   return url.trim() === DEFAULT_PLACEHOLDER_AVATAR;
@@ -346,7 +353,6 @@ export function getMissingTutorMandatoryFields(
   if (requireContactInObject) {
     const rawWa = tutor.normalizedWhatsappNumber || tutor.whatsappNumber || tutor.phone;
     if (!isValidBdWhatsAppNumber(rawWa)) missing.push('Valid Bangladeshi WhatsApp Number');
-    if (!sanitizeFacebookUrl(tutor.facebookUrl)) missing.push('Valid Facebook Profile Link');
     if (tutor.whatsappConsent !== true) missing.push('WhatsApp Contact Consent');
   }
   if (!tutor.university || tutor.university.trim().length < 2) missing.push('Current University / Institution');

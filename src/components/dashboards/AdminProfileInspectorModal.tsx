@@ -1,21 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   BadgeCheck,
   Briefcase,
   ExternalLink,
   Eye,
   GraduationCap,
+  Loader2,
   Mail,
   MapPin,
   MessageCircle,
   Phone,
   Send,
   ShieldCheck,
+  Trash2,
   User,
   X
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { isHiddenAdminAccount } from '../../utils/adminVisibility';
 import {
   DEFAULT_PLACEHOLDER_AVATAR,
   LearnerProfile,
@@ -43,6 +47,7 @@ export const AdminProfileInspectorModal: React.FC<AdminProfileInspectorModalProp
   onClose
 }) => {
   const {
+    currentUser,
     adminUsers,
     adminLearnerProfiles,
     adminTutorProfiles,
@@ -51,6 +56,7 @@ export const AdminProfileInspectorModal: React.FC<AdminProfileInspectorModalProp
     getTutorContactInfo,
     viewTutorDetail,
     viewTuitionDetail,
+    adminDeleteUser,
     showToast
   } = useApp();
 
@@ -66,6 +72,8 @@ export const AdminProfileInspectorModal: React.FC<AdminProfileInspectorModalProp
   const [messageBody, setMessageBody] = useState('');
   const [isSendingMessage, setIsSendingMessage] = useState(false);
   const [messageError, setMessageError] = useState('');
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [isDeletingUser, setIsDeletingUser] = useState(false);
 
   const cachedUser = userId ? adminUsers.find(u => u.id === userId) || null : null;
   const cachedLearner = userId
@@ -80,6 +88,8 @@ export const AdminProfileInspectorModal: React.FC<AdminProfileInspectorModalProp
     setMessageTitle('Message from FeLoW WebStaR Admin');
     setMessageBody('');
     setMessageError('');
+    setConfirmDeleteOpen(false);
+    setIsDeletingUser(false);
     if (!userId) {
       setFetchedUser(null);
       setFetchedLearner(null);
@@ -182,6 +192,26 @@ export const AdminProfileInspectorModal: React.FC<AdminProfileInspectorModalProp
         `Assalamu Alaikum ${displayName}, reaching out from FeLoW WebStaR Admin Support.`
       )
     : null;
+
+  const isProtectedAccount =
+    userId === currentUser.id ||
+    isHiddenAdminAccount({ email, name: displayName });
+
+  if (isHiddenAdminAccount({ email, name: displayName })) {
+    return null;
+  }
+
+  const handleConfirmDeleteUser = async () => {
+    if (isProtectedAccount || isDeletingUser) return;
+    setIsDeletingUser(true);
+    try {
+      await adminDeleteUser(userId, displayName);
+      setConfirmDeleteOpen(false);
+      onClose();
+    } finally {
+      setIsDeletingUser(false);
+    }
+  };
 
   const handleSendDirectMessage = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -334,6 +364,17 @@ export const AdminProfileInspectorModal: React.FC<AdminProfileInspectorModalProp
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
             )}
+
+            {!isProtectedAccount && (
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteOpen(true)}
+                className="h-10 px-4 rounded-full bg-[#FFEBE6] hover:bg-[#FAD5CB] border border-[#F5C5B8] text-[#B91C1C] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete User</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -441,6 +482,26 @@ export const AdminProfileInspectorModal: React.FC<AdminProfileInspectorModalProp
                 <div className="font-mono font-semibold text-[#18181B]">
                   {whatsappRaw || 'Not added yet'}
                 </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#F8F6F5] border border-[#EFEAE7] space-y-0.5 sm:col-span-2">
+                <div className="text-[11px] font-semibold text-[#6B6B6B] flex items-center gap-1">
+                  <ExternalLink className="w-3 h-3" />
+                  <span>Facebook Profile</span>
+                </div>
+                {facebookUrl ? (
+                  <a
+                    href={facebookUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-[#C94A35] hover:underline break-all inline-flex items-center gap-1"
+                  >
+                    <span>{facebookUrl}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                ) : (
+                  <div className="font-medium text-[#858585]">Not provided</div>
+                )}
               </div>
             </div>
           </section>
@@ -618,6 +679,59 @@ export const AdminProfileInspectorModal: React.FC<AdminProfileInspectorModalProp
           )}
         </div>
       </div>
+
+      {confirmDeleteOpen && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !isDeletingUser && setConfirmDeleteOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm delete user"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-[24px] border border-[#EFEAE7] max-w-md w-full p-5 sm:p-6 shadow-2xl space-y-4 text-left"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-full bg-[#FFEBE6] border border-[#FAD5CB] text-[#B91C1C] flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="font-display text-base font-extrabold text-[#18181B]">
+                  Delete User Account
+                </h3>
+                <p className="text-xs sm:text-sm text-[#52525B] leading-relaxed">
+                  Are you sure? This will permanently delete {displayName}&apos;s account.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isDeletingUser}
+                onClick={() => setConfirmDeleteOpen(false)}
+                className="h-9 px-4 rounded-full bg-[#F6F4F3] hover:bg-[#EAE4E1] text-xs font-semibold text-[#18181B] cursor-pointer disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingUser}
+                onClick={handleConfirmDeleteUser}
+                className="h-9 px-5 rounded-full bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {isDeletingUser ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{isDeletingUser ? 'Deleting...' : 'Delete Permanently'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

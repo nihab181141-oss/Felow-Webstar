@@ -10,25 +10,29 @@ function notifyUpdateListeners() {
 }
 
 export function registerPWA(): void {
-  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !window.isSecureContext) {
     return;
   }
   if (registrationStarted) return;
   registrationStarted = true;
 
-  updateServiceWorkerFn = registerSW({
-    immediate: true,
-    onNeedRefresh() {
-      needRefreshState = true;
-      notifyUpdateListeners();
-    },
-    onOfflineReady() {
-      // App shell precached cleanly; offline fallback ready
-    },
-    onRegisterError(error) {
-      console.warn('Service worker registration error:', error);
-    }
-  });
+  try {
+    updateServiceWorkerFn = registerSW({
+      immediate: true,
+      onNeedRefresh() {
+        needRefreshState = true;
+        notifyUpdateListeners();
+      },
+      onOfflineReady() {
+        // App shell precached cleanly; offline fallback ready
+      },
+      onRegisterError(error) {
+        console.warn('Service worker registration error:', error);
+      }
+    });
+  } catch (err) {
+    console.warn('Service worker registration skipped:', err);
+  }
 }
 
 export async function applyPWAUpdate(): Promise<void> {

@@ -40,6 +40,57 @@ service cloud.firestore {
       );
     }
 
+    function isValidAvatarMedia(val) {
+      return val is string && (
+        (val.size() <= 1024 && !val.matches('^data:.*')) ||
+        (val.size() <= 150000 && val.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+      );
+    }
+
+    function isValidVerificationDocumentUrl(val) {
+      return val is string && (
+        (val.size() <= 1024 && !val.matches('^data:.*')) ||
+        (val.size() <= 380000 && val.matches('^data:(image/(jpeg|jpg|png|webp)|application/pdf);base64,[A-Za-z0-9+/=]+$'))
+      );
+    }
+
+    // Helpers for atomic marketplace audience counting
+    function regPath(uid) {
+      return /databases/$(database)/documents/userRoleRegistrations/$(uid);
+    }
+
+    function hadReg(uid) {
+      return exists(regPath(uid));
+    }
+
+    function hasRegAfter(uid) {
+      return existsAfter(regPath(uid));
+    }
+
+    function prevTutorInt(uid) {
+      return (hadReg(uid) && get(regPath(uid)).data.isTutor == true) ? 1 : 0;
+    }
+
+    function nextTutorInt(uid) {
+      return (hasRegAfter(uid) && getAfter(regPath(uid)).data.isTutor == true) ? 1 : 0;
+    }
+
+    function prevGuardianInt(uid) {
+      return (hadReg(uid) && get(regPath(uid)).data.learnerSubtype == 'guardian') ? 1 : 0;
+    }
+
+    function nextGuardianInt(uid) {
+      return (hasRegAfter(uid) && getAfter(regPath(uid)).data.learnerSubtype == 'guardian') ? 1 : 0;
+    }
+
+    function prevStudentInt(uid) {
+      return (hadReg(uid) && get(regPath(uid)).data.learnerSubtype == 'student') ? 1 : 0;
+    }
+
+    function nextStudentInt(uid) {
+      return (hasRegAfter(uid) && getAfter(regPath(uid)).data.learnerSubtype == 'student') ? 1 : 0;
+    }
+
     // 3. Entity Validation Blueprints (Anti-Update-Gap: no existing() or diff() inside helpers)
     function isValidAdmin(data) {
       return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
@@ -62,7 +113,7 @@ service cloud.firestore {
         (!('phone' in data) || (data.phone is string && data.phone.size() <= 32)) &&
         (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 32)) &&
         (!('facebookUrl' in data) || (data.facebookUrl is string && data.facebookUrl.size() <= 512)) &&
-        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512)) &&
+        (!('photoURL' in data) || isValidAvatarMedia(data.photoURL)) &&
         data.activeRole in ['learner', 'tutor', 'admin'] &&
         (!('availableRoles' in data) || (data.availableRoles is list && data.availableRoles.size() >= 1 && data.availableRoles.size() <= 3 && data.availableRoles[0] is string)) &&
         (!('learnerSubtype' in data) || data.learnerSubtype in ['student', 'guardian']) &&
@@ -115,8 +166,8 @@ service cloud.firestore {
         isValidId(data.uid) &&
         data.name is string && data.name.size() <= 128 &&
         (!('gender' in data) || data.gender in ['Male', 'Female']) &&
-        (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 512)) &&
-        (!('profilePhotoURL' in data) || (data.profilePhotoURL is string && data.profilePhotoURL.size() <= 512)) &&
+        (!('avatar' in data) || isValidAvatarMedia(data.avatar)) &&
+        (!('profilePhotoURL' in data) || isValidAvatarMedia(data.profilePhotoURL)) &&
         (!('headline' in data) || (data.headline is string && data.headline.size() <= 256)) &&
         (!('bio' in data) || (data.bio is string && data.bio.size() <= 2048)) &&
         (!('experienceSummary' in data) || (data.experienceSummary is string && data.experienceSummary.size() <= 1024)) &&
@@ -250,7 +301,7 @@ service cloud.firestore {
         (!('learnerName' in data) || (data.learnerName is string && data.learnerName.size() <= 128)) &&
         isValidId(data.tutorId) &&
         (!('tutorName' in data) || (data.tutorName is string && data.tutorName.size() <= 128)) &&
-        (!('tutorAvatar' in data) || (data.tutorAvatar is string && data.tutorAvatar.size() <= 512)) &&
+        (!('tutorAvatar' in data) || (data.tutorAvatar is string && data.tutorAvatar.size() <= 1024)) &&
         (!('tutorUniversity' in data) || (data.tutorUniversity is string && data.tutorUniversity.size() <= 128)) &&
         (!('tutorDepartment' in data) || (data.tutorDepartment is string && data.tutorDepartment.size() <= 128)) &&
         (!('tutorAcademicYear' in data) || (data.tutorAcademicYear is string && data.tutorAcademicYear.size() <= 64)) &&
@@ -345,7 +396,7 @@ service cloud.firestore {
         (!('university' in data) || (data.university is string && data.university.size() <= 256)) &&
         data.verificationType in ['identity', 'institution', 'qualification'] &&
         data.documentName is string && data.documentName.size() > 0 && data.documentName.size() <= 256 &&
-        (!('documentUrl' in data) || (data.documentUrl is string && data.documentUrl.size() <= 512)) &&
+        (!('documentUrl' in data) || isValidVerificationDocumentUrl(data.documentUrl)) &&
         data.status in ['pending', 'approved', 'rejected'] &&
         (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 512)) &&
         (!('submittedAt' in data) || (data.submittedAt is string && data.submittedAt.size() <= 32)) &&
@@ -387,7 +438,7 @@ service cloud.firestore {
         isValidId(data.learnerId) &&
         data.learnerName is string && data.learnerName.size() > 0 && data.learnerName.size() <= 128 &&
         data.learnerRole is string && data.learnerRole.size() > 0 && data.learnerRole.size() <= 64 &&
-        (!('learnerAvatar' in data) || (data.learnerAvatar is string && data.learnerAvatar.size() <= 512)) &&
+        (!('learnerAvatar' in data) || (data.learnerAvatar is string && data.learnerAvatar.size() <= 1024)) &&
         data.rating is int && data.rating >= 1 && data.rating <= 5 &&
         data.comment is string && data.comment.size() >= 10 && data.comment.size() <= 1000 &&
         data.date is string && data.date.size() > 0 && data.date.size() <= 32 &&
@@ -401,7 +452,7 @@ service cloud.firestore {
       return data.keys().hasAll(['userId', 'endpoint', 'keys', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['userId', 'endpoint', 'keys', 'userAgent', 'createdAt', 'updatedAt']) &&
         isValidId(data.userId) &&
-        data.endpoint is string && data.endpoint.size() > 10 && data.endpoint.size() <= 1024 && data.endpoint.matches('^https://.*') &&
+        data.endpoint is string && data.endpoint.size() > 10 && data.endpoint.size() <= 2048 && data.endpoint.matches('^https://.*') &&
         data.keys is map &&
         data.keys.keys().hasAll(['p256dh', 'auth']) &&
         data.keys.keys().hasOnly(['p256dh', 'auth']) &&
@@ -420,6 +471,24 @@ service cloud.firestore {
         data.viewedDate is string && data.viewedDate.size() > 0 && data.viewedDate.size() <= 32 &&
         (!('source' in data) || (data.source is string && data.source.size() <= 64)) &&
         data.createdAt is timestamp;
+    }
+
+    function isValidPublicMarketplaceStats(data) {
+      return data.keys().hasAll(['tutorCount', 'guardianCount', 'studentCount', 'updatedAt']) &&
+        data.keys().hasOnly(['tutorCount', 'guardianCount', 'studentCount', 'updatedAt']) &&
+        data.tutorCount is int && data.tutorCount >= 0 && data.tutorCount <= 10000000 &&
+        data.guardianCount is int && data.guardianCount >= 0 && data.guardianCount <= 10000000 &&
+        data.studentCount is int && data.studentCount >= 0 && data.studentCount <= 10000000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserRoleRegistration(data) {
+      return data.keys().hasAll(['uid', 'isTutor', 'learnerSubtype', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'isTutor', 'learnerSubtype', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.isTutor is bool &&
+        data.learnerSubtype in ['student', 'guardian', 'none'] &&
+        data.updatedAt is timestamp;
     }
 
     // 4. Connection Health Check (Read-only single document)
@@ -461,14 +530,14 @@ service cloud.firestore {
             incoming().uid == existing().uid &&
             incoming().email == existing().email &&
             incoming().accountStatus == existing().accountStatus &&
-            incoming().createdAt == existing().createdAt &&
+            ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time || incoming().createdAt == existing().createdAt) &&
             incoming().updatedAt == request.time &&
             incoming().activeRole in ['learner', 'tutor'] &&
             (!('availableRoles' in incoming()) || incoming().availableRoles.hasOnly(['learner', 'tutor'])) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'phone', 'whatsappNumber', 'facebookUrl', 'photoURL',
               'activeRole', 'availableRoles', 'learnerSubtype', 'division',
-              'district', 'upazila', 'area', 'phoneVisibility', 'updatedAt'
+              'district', 'upazila', 'area', 'phoneVisibility', 'createdAt', 'updatedAt'
             ])
           )
         );
@@ -494,12 +563,12 @@ service cloud.firestore {
           (
             isOwner(profileId) &&
             incoming().uid == existing().uid &&
-            incoming().createdAt == existing().createdAt &&
+            ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time || incoming().createdAt == existing().createdAt) &&
             incoming().updatedAt == request.time &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'learnerType', 'phone', 'whatsappNumber', 'facebookUrl',
               'division', 'district', 'upazila', 'area', 'phoneVisibility',
-              'profileCompletion', 'updatedAt'
+              'profileCompletion', 'createdAt', 'updatedAt'
             ])
           )
         );
@@ -509,16 +578,16 @@ service cloud.firestore {
     // 8. Tutor Profiles (Public Discovery — zero raw PII; WhatsApp/Facebook isolated in /private/contact)
     match /tutorProfiles/{profileId} {
       allow get: if isValidId(profileId) && (
-        (existing().isPublished == true && existing().profileVisibility != 'hidden') ||
+        (existing().profileVisibility != 'hidden' && (existing().profileVisibility == 'public' || existing().isPublished == true)) ||
         isOwner(profileId) ||
         isAdmin()
       );
-      allow list: if existing().isPublished == true || (isSignedIn() && existing().uid == request.auth.uid) || isAdmin();
+      allow list: if existing().profileVisibility == 'public' || existing().isPublished == true || (isSignedIn() && existing().uid == request.auth.uid) || isAdmin();
       allow create: if isVerifiedUser() &&
         isValidId(profileId) &&
-        isOwner(profileId) &&
+        (isOwner(profileId) || isAdmin()) &&
         isValidTutorProfile(incoming()) &&
-        incoming().uid == request.auth.uid &&
+        incoming().uid == profileId &&
         incoming().rating == 0 &&
         incoming().reviewCount == 0 &&
         incoming().completedTuitionsCount == 0 &&
@@ -536,23 +605,28 @@ service cloud.firestore {
           isAdmin() ||
           (
             isOwner(profileId) &&
-            incoming().uid == existing().uid &&
-            incoming().createdAt == existing().createdAt &&
+            (!('uid' in existing()) || incoming().uid == existing().uid) &&
+            incoming().uid == request.auth.uid &&
+            ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time || incoming().createdAt == existing().createdAt) &&
             incoming().updatedAt == request.time &&
-            incoming().rating == existing().rating &&
-            incoming().reviewCount == existing().reviewCount &&
-            incoming().completedTuitionsCount == existing().completedTuitionsCount &&
-            incoming().isFeatured == existing().isFeatured &&
-            incoming().badges == existing().badges &&
-            incoming().verification == existing().verification &&
+            ((!('rating' in existing()) || !(existing().rating is number)) && incoming().rating == 0 || incoming().rating == existing().rating) &&
+            ((!('reviewCount' in existing()) || !(existing().reviewCount is number)) && incoming().reviewCount == 0 || incoming().reviewCount == existing().reviewCount) &&
+            ((!('completedTuitionsCount' in existing()) || !(existing().completedTuitionsCount is number)) && incoming().completedTuitionsCount == 0 || incoming().completedTuitionsCount == existing().completedTuitionsCount) &&
+            ((!('isFeatured' in existing()) || !(existing().isFeatured is bool)) && incoming().isFeatured == false || incoming().isFeatured == existing().isFeatured) &&
+            ((!('badges' in existing()) || !(existing().badges is list)) && incoming().badges.size() == 0 || incoming().badges == existing().badges) &&
+            ((!('verification' in existing()) || !(existing().verification is map) || !('identity' in existing().verification) || !('institution' in existing().verification) || !('qualification' in existing().verification)) && incoming().verification.identity.status in ['unverified', 'pending', 'verified', 'rejected'] && incoming().verification.institution.status in ['unverified', 'pending', 'verified', 'rejected'] && incoming().verification.qualification.status in ['unverified', 'pending', 'verified', 'rejected'] || incoming().verification == existing().verification) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'gender', 'avatar', 'profilePhotoURL', 'headline', 'bio', 'experienceSummary',
+              'uid', 'name', 'gender', 'avatar', 'profilePhotoURL', 'headline', 'bio', 'experienceSummary',
               'university', 'degree', 'department', 'academicYear', 'semester', 'passingYear', 'gpa',
               'schoolName', 'collegeName', 'sscGpa', 'hscGpa', 'achievements', 'division', 'district',
               'upazila', 'preferredAreas', 'mediums', 'classes', 'subjects', 'tuitionTypes',
               'expectedSalaryMin', 'expectedSalaryMax', 'daysPerWeek', 'experienceYears',
               'whatsappPublic', 'whatsappConsent', 'profileVisibility', 'contactVisibility',
-              'isPublished', 'availability', 'teachingStyleSummary', 'profileCompletion', 'updatedAt'
+              'isPublished', 'availability', 'teachingStyleSummary', 'profileCompletion',
+              'createdAt', 'updatedAt', 'rating', 'reviewCount', 'completedTuitionsCount',
+              'isFeatured', 'badges', 'verification',
+              'email', 'phone', 'whatsappNumber', 'normalizedWhatsappNumber', 'facebookUrl', 'reviews',
+              'location', 'rate', 'verified', 'photoURL'
             ])
           ) ||
           (
@@ -963,6 +1037,67 @@ service cloud.firestore {
           )
         );
       allow delete: if isVerifiedUser() && isValidId(subId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // 18. User Role Registrations (Non-PII Role Flags for Deduplicated Counting)
+    match /userRoleRegistrations/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserRoleRegistration(incoming()) &&
+        incoming().uid == userId &&
+        incoming().updatedAt == request.time &&
+        (isOwner(userId) || isAdmin());
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserRoleRegistration(incoming()) &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().uid == existing().uid &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isTutor', 'learnerSubtype', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // 19. Public Marketplace Audience Counters (Live Counts on Search Page)
+    match /publicStats/{statId} {
+      allow get: if isValidId(statId) && statId == 'marketplace';
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(statId) &&
+        statId == 'marketplace' &&
+        isValidPublicMarketplaceStats(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            hasRegAfter(request.auth.uid) &&
+            incoming().tutorCount == nextTutorInt(request.auth.uid) &&
+            incoming().guardianCount == nextGuardianInt(request.auth.uid) &&
+            incoming().studentCount == nextStudentInt(request.auth.uid)
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(statId) &&
+        statId == 'marketplace' &&
+        isValidPublicMarketplaceStats(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['tutorCount', 'guardianCount', 'studentCount', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
+            (hadReg(request.auth.uid) || hasRegAfter(request.auth.uid)) &&
+            incoming().tutorCount == existing().tutorCount + (nextTutorInt(request.auth.uid) - prevTutorInt(request.auth.uid)) &&
+            incoming().guardianCount == existing().guardianCount + (nextGuardianInt(request.auth.uid) - prevGuardianInt(request.auth.uid)) &&
+            incoming().studentCount == existing().studentCount + (nextStudentInt(request.auth.uid) - prevStudentInt(request.auth.uid))
+          )
+        );
+      allow delete: if isAdmin() && isValidId(statId) && statId == 'marketplace';
     }
   }
 }

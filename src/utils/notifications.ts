@@ -9,12 +9,21 @@ export function getBrowserNotificationPermission(): BrowserNotifPermission {
 
 export async function requestBrowserNotificationPermission(): Promise<BrowserNotifPermission> {
   if (typeof window === 'undefined' || !('Notification' in window)) {
+    console.warn('[PushDebug] Notification API unavailable in this browser.');
     return 'unsupported';
   }
   try {
-    const result = await Notification.requestPermission();
-    return result;
-  } catch {
+    const maybePromise = Notification.requestPermission((legacyPerm) => {
+      console.info('[PushDebug] Notification permission callback:', legacyPerm);
+    });
+    if (maybePromise && typeof maybePromise.then === 'function') {
+      const result = await maybePromise;
+      console.info('[PushDebug] Notification permission resolved:', result);
+      return result;
+    }
+    return Notification.permission;
+  } catch (err) {
+    console.warn('[PushDebug] Notification.requestPermission threw:', err);
     return Notification.permission;
   }
 }

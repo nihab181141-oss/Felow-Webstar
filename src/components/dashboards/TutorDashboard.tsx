@@ -1,10 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
+  AlertCircle,
   BadgeCheck,
   BookOpen,
   Edit3,
   Eye,
+  Loader2,
   MessageCircle,
+  RefreshCw,
   Upload,
   CheckCircle2,
   Globe,
@@ -18,11 +21,13 @@ import { TuitionPostCard } from '../shared/TuitionPostCard';
 import { DeleteAccountSection } from '../shared/DeleteAccountSection';
 import { ShareModal } from '../shared/ShareModal';
 import { PushNotificationCard } from '../shared/PushNotificationCard';
+import { AvatarUploadControl } from '../shared/AvatarUploadControl';
 import { TutorAnalyticsCard } from './TutorAnalyticsCard';
 import { buildWhatsAppUrl } from '../../utils/contactLinks';
 import { buildTutorSharePayload } from '../../utils/shareLinks';
 import { computeTutorMilestones } from '../../utils/tutorBadges';
 import { DEFAULT_PLACEHOLDER_AVATAR } from '../../types';
+import { UploadProgressInfo, extractFriendlyErrorMessage } from '../../services/firebase';
 
 export const TutorDashboard: React.FC = () => {
   const {
@@ -39,6 +44,7 @@ export const TutorDashboard: React.FC = () => {
     setActiveView,
     viewTutorDetail,
     uploadTutorDoc,
+    uploadTutorAvatar,
     submitNewVerificationDoc,
     getTuitionPrivateContact,
     isAuthenticated,
@@ -52,6 +58,13 @@ export const TutorDashboard: React.FC = () => {
   const isBn = language === 'bn';
   const [activeTab, setActiveTab] = useState<'applications' | 'invitations' | 'saved' | 'settings'>('applications');
   const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [docProgress, setDocProgress] = useState<UploadProgressInfo | null>(null);
+  const [docError, setDocError] = useState('');
+  const lastFailedDocRef = useRef<{
+    file: File;
+    type: 'identity' | 'institution' | 'qualification';
+    source: 'saved' | 'settings';
+  } | null>(null);
   const [reqVerifyType, setReqVerifyType] = useState<'institution' | 'identity' | 'qualification'>('institution');
   const [reqVerifyFile, setReqVerifyFile] = useState<File | null>(null);
   const [submittingRequest, setSubmittingRequest] = useState(false);
@@ -104,28 +117,70 @@ export const TutorDashboard: React.FC = () => {
     };
   }, [myApps, isAuthenticated, getTuitionPrivateContact, guardianContacts]);
 
-  const handleDocUpload = async (
-    e: React.ChangeEvent<HTMLInputElement>,
-    type: 'identity' | 'institution' | 'qualification'
+  const runVerificationDocSubmission = async (
+    file: File,
+    type: 'identity' | 'institution' | 'qualification',
+    source: 'saved' | 'settings'
   ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadingDoc(true);
+    setDocError('');
+    setDocProgress({
+      progress: 5,
+      bytesTransferred: 0,
+      totalBytes: Math.max(1, file.size),
+      stage: 'preparing'
+    });
+    if (source === 'saved') {
+      setUploadingDoc(true);
+    } else {
+      setSubmittingRequest(true);
+    }
+
     try {
-      const url = await uploadTutorDoc(file);
+      const url = await uploadTutorDoc(file, (info) => {
+        setDocProgress(info);
+      });
       if (!url) return;
+      setDocProgress({
+        progress: 96,
+        bytesTransferred: file.size,
+        totalBytes: file.size,
+        stage: 'saving'
+      });
       await submitNewVerificationDoc(
         myTutorProfile?.id || currentUser.id,
         type,
         file.name,
         url
       );
-    } catch {
-      // Error toast already shown by uploadTutorDoc
+      lastFailedDocRef.current = null;
+      if (source === 'settings') {
+        setReqVerifyFile(null);
+      }
+    } catch (err: any) {
+      lastFailedDocRef.current = { file, type, source };
+      setDocError(
+        extractFriendlyErrorMessage(
+          err,
+          isBn
+            ? 'ডকুমেন্ট আপলোড করা যায়নি। আবার চেষ্টা করুন।'
+            : 'Document could not be uploaded. Please tap Retry.'
+        )
+      );
     } finally {
-      e.target.value = '';
+      setDocProgress(null);
       setUploadingDoc(false);
+      setSubmittingRequest(false);
     }
+  };
+
+  const handleDocUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    type: 'identity' | 'institution' | 'qualification'
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await runVerificationDocSubmission(file, type, 'saved');
   };
 
   const handleSettingsVerificationRequest = async (e: React.FormEvent) => {
@@ -139,22 +194,7 @@ export const TutorDashboard: React.FC = () => {
       );
       return;
     }
-    setSubmittingRequest(true);
-    try {
-      const url = await uploadTutorDoc(reqVerifyFile);
-      if (!url) return;
-      await submitNewVerificationDoc(
-        myTutorProfile?.id || currentUser.id,
-        reqVerifyType,
-        reqVerifyFile.name,
-        url
-      );
-      setReqVerifyFile(null);
-    } catch {
-      // Error toast already handled
-    } finally {
-      setSubmittingRequest(false);
-    }
+    await runVerificationDocSubmission(reqVerifyFile, reqVerifyType, 'settings');
   };
 
   return (
@@ -477,12 +517,16 @@ export const TutorDashboard: React.FC = () => {
               </div>
               <div className="flex flex-wrap gap-3">
                 <label className="h-10 px-4 rounded-full bg-[#DCEBFA] hover:bg-[#CBE0F7] text-[#18181B] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors">
-                  <Upload className="w-4 h-4 shrink-0" />
-                  <span>{uploadingDoc ? 'Uploading...' : 'Upload University ID'}</span>
+                  {uploadingDoc ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Upload className="w-4 h-4 shrink-0" />}
+                  <span>
+                    {uploadingDoc
+                      ? `Uploading ${docProgress?.progress ?? 0}%`
+                      : 'Upload University ID'}
+                  </span>
                   <input
                     type="file"
                     accept="image/*,.pdf"
-                    disabled={uploadingDoc}
+                    disabled={uploadingDoc || submittingRequest}
                     onChange={(e) => handleDocUpload(e, 'institution')}
                     className="hidden"
                   />
@@ -490,16 +534,74 @@ export const TutorDashboard: React.FC = () => {
 
                 <label className="h-10 px-4 rounded-full bg-[#FFF6F3] hover:bg-[#FFEBE6] border border-[#F5E4DF] text-[#18181B] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors">
                   <CheckCircle2 className="w-4 h-4 text-[#EB624B] shrink-0" />
-                  <span>{uploadingDoc ? 'Uploading...' : 'Upload NID'}</span>
+                  <span>
+                    {uploadingDoc
+                      ? `Uploading ${docProgress?.progress ?? 0}%`
+                      : 'Upload NID'}
+                  </span>
                   <input
                     type="file"
                     accept="image/*,.pdf"
-                    disabled={uploadingDoc}
+                    disabled={uploadingDoc || submittingRequest}
                     onChange={(e) => handleDocUpload(e, 'identity')}
                     className="hidden"
                   />
                 </label>
               </div>
+
+              {uploadingDoc && docProgress && (
+                <div className="space-y-1 max-w-sm">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[#18181B]">
+                    <span>
+                      {docProgress.stage === 'preparing'
+                        ? isBn
+                          ? 'ডকুমেন্ট প্রস্তুত হচ্ছে...'
+                          : 'Preparing document...'
+                        : docProgress.stage === 'saving'
+                          ? isBn
+                            ? 'জমা দেওয়া হচ্ছে...'
+                            : 'Submitting verification request...'
+                          : isBn
+                            ? `আপলোড হচ্ছে ${docProgress.progress}%...`
+                            : `Uploading ${docProgress.progress}%...`}
+                    </span>
+                    <span className="font-mono tabular-nums">{docProgress.progress}%</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-[#EAE4E1] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#EB624B] transition-all duration-200"
+                      style={{ width: `${Math.min(100, Math.max(6, docProgress.progress))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {docError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-medium flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span className="break-words">{docError}</span>
+                  </div>
+                  {lastFailedDocRef.current && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const failed = lastFailedDocRef.current;
+                        if (failed) {
+                          void runVerificationDocSubmission(failed.file, failed.type, failed.source);
+                        }
+                      }}
+                      className="h-7 px-3 rounded-full bg-[#18181B] hover:bg-[#27272A] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>{isBn ? 'আবার চেষ্টা' : 'Retry'}</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
               {(myTutorProfile || myVerificationItems.length > 0) && (
                 <div className="pt-3 border-t border-[#EFEAE7] space-y-3">
@@ -558,6 +660,19 @@ export const TutorDashboard: React.FC = () => {
                 </span>
                 <span>{isBn ? 'টিউটর অ্যাকাউন্ট ও পছন্দসমূহ' : 'Tutor Account & Preferences'}</span>
               </h2>
+
+              <div className="p-3.5 rounded-[18px] bg-[#F8F6F5] border border-[#EFEAE7]">
+                <AvatarUploadControl
+                  compact
+                  currentPhotoUrl={
+                    myTutorProfile?.profilePhotoURL || myTutorProfile?.avatar || currentUser.avatar
+                  }
+                  name={myTutorProfile?.name || currentUser.name}
+                  onUpload={uploadTutorAvatar}
+                  language={language}
+                  title={isBn ? 'টিউটর প্রোফাইল ছবি' : 'Tutor Profile Photo'}
+                />
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-4 rounded-[18px] bg-[#FFF6F3] border border-[#F5E4DF] space-y-1">
@@ -714,21 +829,79 @@ export const TutorDashboard: React.FC = () => {
 
                   <button
                     type="submit"
-                    disabled={submittingRequest}
+                    disabled={submittingRequest || uploadingDoc}
                     className="h-10 px-5 rounded-full bg-[#18181B] hover:bg-[#27272A] disabled:opacity-60 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                   >
-                    <BadgeCheck className="w-4 h-4 text-[#FBBF24] shrink-0" />
+                    {submittingRequest ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#FBBF24] shrink-0" />
+                    ) : (
+                      <BadgeCheck className="w-4 h-4 text-[#FBBF24] shrink-0" />
+                    )}
                     <span>
                       {submittingRequest
                         ? isBn
-                          ? 'জমা দেওয়া হচ্ছে...'
-                          : 'Submitting Request...'
+                          ? `জমা হচ্ছে ${docProgress?.progress ?? 0}%...`
+                          : `Uploading ${docProgress?.progress ?? 0}%...`
                         : isBn
                           ? 'ভেরিফিকেশন রিকোয়েস্ট পাঠান'
                           : 'Request Verification'}
                     </span>
                   </button>
                 </div>
+
+                {submittingRequest && docProgress && (
+                  <div className="space-y-1 pt-1">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-[#18181B]">
+                      <span>
+                        {docProgress.stage === 'preparing'
+                          ? isBn
+                            ? 'ডকুমেন্ট প্রস্তুত হচ্ছে...'
+                            : 'Preparing document...'
+                          : docProgress.stage === 'saving'
+                            ? isBn
+                              ? 'ভেরিফিকেশন জমা হচ্ছে...'
+                              : 'Submitting verification request...'
+                            : isBn
+                              ? `আপলোড হচ্ছে ${docProgress.progress}%...`
+                              : `Uploading ${docProgress.progress}%...`}
+                      </span>
+                      <span className="font-mono tabular-nums">{docProgress.progress}%</span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-[#EAE4E1] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#EB624B] transition-all duration-200"
+                        style={{ width: `${Math.min(100, Math.max(6, docProgress.progress))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {docError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-medium flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span className="break-words">{docError}</span>
+                    </div>
+                    {lastFailedDocRef.current && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const failed = lastFailedDocRef.current;
+                          if (failed) {
+                            void runVerificationDocSubmission(failed.file, failed.type, failed.source);
+                          }
+                        }}
+                        className="h-7 px-3 rounded-full bg-[#18181B] hover:bg-[#27272A] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>{isBn ? 'আবার চেষ্টা' : 'Retry'}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </form>
             </div>
 

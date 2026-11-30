@@ -11,7 +11,7 @@
         "phone": { "type": "string", "maxLength": 32 },
         "whatsappNumber": { "type": "string", "maxLength": 32 },
         "facebookUrl": { "type": "string", "maxLength": 512 },
-        "photoURL": { "type": "string", "maxLength": 512 },
+        "photoURL": { "type": "string", "maxLength": 150000 },
         "activeRole": { "type": "string", "enum": ["learner", "tutor", "admin"] },
         "availableRoles": { "type": "array" },
         "learnerSubtype": { "type": "string", "enum": ["student", "guardian"] },
@@ -56,8 +56,8 @@
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "maxLength": 128 },
         "gender": { "type": "string", "enum": ["Male", "Female"] },
-        "avatar": { "type": "string", "maxLength": 512 },
-        "profilePhotoURL": { "type": "string", "maxLength": 512 },
+        "avatar": { "type": "string", "maxLength": 150000 },
+        "profilePhotoURL": { "type": "string", "maxLength": 150000 },
         "headline": { "type": "string", "maxLength": 256 },
         "bio": { "type": "string", "maxLength": 2048 },
         "experienceSummary": { "type": "string", "maxLength": 1024 },
@@ -128,7 +128,7 @@
         "learnerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "learnerName": { "type": "string", "maxLength": 128 },
         "learnerRole": { "type": "string", "maxLength": 64 },
-        "learnerAvatar": { "type": "string", "maxLength": 512 },
+        "learnerAvatar": { "type": "string", "maxLength": 1024 },
         "rating": { "type": "number" },
         "comment": { "type": "string", "maxLength": 1000 },
         "date": { "type": "string", "maxLength": 32 },
@@ -203,7 +203,7 @@
         "learnerName": { "type": "string", "maxLength": 128 },
         "tutorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "tutorName": { "type": "string", "maxLength": 128 },
-        "tutorAvatar": { "type": "string", "maxLength": 512 },
+        "tutorAvatar": { "type": "string", "maxLength": 1024 },
         "tutorUniversity": { "type": "string", "maxLength": 128 },
         "tutorDepartment": { "type": "string", "maxLength": 128 },
         "tutorAcademicYear": { "type": "string", "maxLength": 64 },
@@ -305,7 +305,7 @@
         "university": { "type": "string", "maxLength": 256 },
         "verificationType": { "type": "string", "enum": ["identity", "institution", "qualification"] },
         "documentName": { "type": "string", "maxLength": 256 },
-        "documentUrl": { "type": "string", "maxLength": 512 },
+        "documentUrl": { "type": "string", "maxLength": 380000 },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "rejectionReason": { "type": "string", "maxLength": 512 },
         "submittedAt": { "type": "string", "maxLength": 32 },
@@ -350,7 +350,7 @@
       "type": "object",
       "properties": {
         "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "endpoint": { "type": "string", "maxLength": 1024 },
+        "endpoint": { "type": "string", "maxLength": 2048 },
         "keys": {
           "type": "object",
           "properties": {
@@ -377,6 +377,30 @@
         "createdAt": { "type": "string" }
       },
       "required": ["tutorId", "viewerId", "viewedDate"]
+    },
+    "PublicMarketplaceStats": {
+      "title": "PublicMarketplaceStats",
+      "description": "Live public marketplace audience counters (Current Tutors, Guardians, Students)",
+      "type": "object",
+      "properties": {
+        "tutorCount": { "type": "number" },
+        "guardianCount": { "type": "number" },
+        "studentCount": { "type": "number" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["tutorCount", "guardianCount", "studentCount", "updatedAt"]
+    },
+    "UserRoleRegistration": {
+      "title": "UserRoleRegistration",
+      "description": "Non-PII per-user role flags for deduplicated marketplace audience counting",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isTutor": { "type": "boolean" },
+        "learnerSubtype": { "type": "string", "enum": ["student", "guardian", "none"] },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "isTutor", "learnerSubtype", "updatedAt"]
     }
   },
   "firestore": {
@@ -447,6 +471,14 @@
     "/pushSubscriptions/{subId}": {
       "schema": { "$ref": "#/entities/PushSubscription" },
       "description": "Web Push subscriptions scoped to authenticated owners"
+    },
+    "/publicStats/{statId}": {
+      "schema": { "$ref": "#/entities/PublicMarketplaceStats" },
+      "description": "Live public marketplace audience counters"
+    },
+    "/userRoleRegistrations/{userId}": {
+      "schema": { "$ref": "#/entities/UserRoleRegistration" },
+      "description": "Non-PII per-user role registration flags"
     }
   }
 }

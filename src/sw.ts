@@ -53,7 +53,7 @@ registerRoute(
 // and unvisited offline routes fall back gracefully to /offline.html
 const navigationStrategy = new NetworkFirst({
   cacheName: PAGES_CACHE,
-  networkTimeoutSeconds: 4,
+  networkTimeoutSeconds: 8,
   plugins: [
     new CacheableResponsePlugin({
       statuses: [200]
@@ -77,10 +77,10 @@ registerRoute(
     } catch {
       // Network failed and this URL was not previously cached
     }
-    const offlinePage = await caches.match('/offline.html');
-    if (offlinePage) return offlinePage;
     const shell = await caches.match('/index.html');
     if (shell) return shell;
+    const offlinePage = await caches.match('/offline.html');
+    if (offlinePage) return offlinePage;
     return new Response('Offline', {
       status: 503,
       headers: { 'Content-Type': 'text/plain; charset=utf-8' }

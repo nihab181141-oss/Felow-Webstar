@@ -28,8 +28,10 @@ const STATIC_PUBLIC_ROUTES = [
   { path: '/', changefreq: 'daily', priority: '1.0' },
   { path: '/tutors', changefreq: 'daily', priority: '0.9' },
   { path: '/tuitions', changefreq: 'daily', priority: '0.9' },
+  { path: '/search', changefreq: 'daily', priority: '0.8' },
   { path: '/for-guardians', changefreq: 'monthly', priority: '0.8' },
   { path: '/become-a-tutor', changefreq: 'monthly', priority: '0.8' },
+  { path: '/user-manual', changefreq: 'monthly', priority: '0.7' },
   { path: '/how-it-works', changefreq: 'monthly', priority: '0.7' },
   { path: '/about', changefreq: 'monthly', priority: '0.7' }
 ];

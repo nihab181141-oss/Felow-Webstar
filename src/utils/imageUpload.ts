@@ -181,3 +181,81 @@ export async function prepareDocumentFileForUpload(
   const jpgFile = new File([blob], 'verification.jpg', { type: 'image/jpeg' });
   return { file: jpgFile, contentType: 'image/jpeg' };
 }
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Could not read file payload.'));
+    };
+    reader.onerror = () => reject(new Error('Could not read selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Produces a bounded compressed JPEG DataURL (<= 110,000 chars) for profile avatars
+ * when Cloud Storage is unreachable or unprovisioned.
+ */
+export async function fileToCompactAvatarDataUrl(file: File): Promise<string> {
+  if (!isLikelyImageFile(file)) {
+    throw new Error('Please choose a valid photo (JPG, PNG, WebP, or mobile camera image).');
+  }
+  const dimensionSteps = [320, 240, 180];
+  const qualitySteps = [0.76, 0.62, 0.48, 0.36];
+
+  for (const dim of dimensionSteps) {
+    const { canvas } = await decodeImageDimensionsAndDraw(file, dim);
+    for (const quality of qualitySteps) {
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      if (dataUrl.length <= 110_000) {
+        return dataUrl;
+      }
+    }
+  }
+  throw new Error('Could not optimize photo small enough. Please choose another JPG or PNG photo.');
+}
+
+/**
+ * Produces a bounded verification document DataURL (<= 350,000 chars) for ID/NID images
+ * or small PDFs when Cloud Storage is unreachable or unprovisioned.
+ */
+export async function fileToCompactDocumentDataUrl(file: File): Promise<string> {
+  const mime = (file.type || '').toLowerCase();
+  const isPdf = mime === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+
+  if (isPdf) {
+    if (file.size > 240 * 1024) {
+      throw new Error(
+        'PDF is too large for direct upload (>240 KB). Please take a clear photo (JPG/PNG) of your ID card instead.'
+      );
+    }
+    const dataUrl = await readFileAsDataUrl(file);
+    if (dataUrl.length > 350_000) {
+      throw new Error(
+        'PDF exceeds backup limit. Please upload a clear JPG/PNG photo of your ID or NID card instead.'
+      );
+    }
+    return dataUrl;
+  }
+
+  if (!isLikelyImageFile(file)) {
+    throw new Error('Please upload an image (JPG, PNG, WebP) or PDF document.');
+  }
+
+  const dimensionSteps = [1100, 880, 700];
+  const qualitySteps = [0.78, 0.62, 0.46, 0.34];
+
+  for (const dim of dimensionSteps) {
+    const { canvas } = await decodeImageDimensionsAndDraw(file, dim);
+    for (const quality of qualitySteps) {
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      if (dataUrl.length <= 350_000) {
+        return dataUrl;
+      }
+    }
+  }
+
+  throw new Error('Document image is too complex to compress. Please try a clearer cropped photo.');
+}

@@ -15,8 +15,10 @@ import {
   UserAccount,
   UserRole,
   ApplicationStatus,
+  MarketplaceStats,
   calculateTutorCompleteness,
   isTutorProfileMandatoryComplete,
+  isTutorVerified,
   DEFAULT_PLACEHOLDER_AVATAR
 } from '../types';
 import { TRANSLATIONS, getDivisionByDistrict } from '../data/bangladeshData';
@@ -27,6 +29,7 @@ import {
   loginWithGooglePopup,
   logout,
   deleteUserAccountFromFirebase,
+  adminDeleteUserAccountInFirestore,
   isAdminUserInFirestore,
   extractFriendlyErrorMessage,
   fetchUserAccountFromFirestore,
@@ -34,6 +37,7 @@ import {
   saveLearnerProfileInFirestore,
   fetchLearnerProfileFromFirestore,
   mapLearnerProfileDoc,
+  ensureTutorProfileRegisteredInFirestore,
   saveTutorProfileInFirestore,
   fetchTutorProfileById,
   fetchTutorContactDetails,
@@ -64,16 +68,28 @@ import {
   markAllNotificationsAsReadInFirestore,
   uploadDocumentToStorage,
   uploadAvatarToStorage,
+  UploadProgressInfo,
   persistUserAvatarInFirestore,
+  syncMarketplaceUserRoleInFirestore,
+  reconcileMarketplaceDirectoryAndStatsInFirestore,
   toIsoDateString
 } from '../services/firebase';
 import {
   BrowserNotifPermission,
   formatRelativeTime,
   getBrowserNotificationPermission,
-  requestBrowserNotificationPermission,
   showBrowserNotification
 } from '../utils/notifications';
+import {
+  getWebPushStatus,
+  subscribeToWebPush,
+  unsubscribeFromWebPush
+} from '../utils/webPush';
+import {
+  collectHiddenAdminUids,
+  isHiddenAdminAccount,
+  isHiddenAdminName
+} from '../utils/adminVisibility';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import { collection, doc, onSnapshot, query, where, orderBy, limit } from 'firebase/firestore';
 import {
@@ -131,9 +147,16 @@ interface AppContextType {
   inspectedAdminUserId: string | null;
   setInspectedAdminUserId: (uid: string | null) => void;
   openAdminUserProfile: (uid: string) => void;
+  marketplaceStats: MarketplaceStats;
+  isMarketplaceStatsLoaded: boolean;
+  hasMarketplaceStatsDoc: boolean;
   isMarketplaceLoading: boolean;
   browserNotifPermission: BrowserNotifPermission;
+  isPushEnabled: boolean;
+  isPushBusy: boolean;
+  refreshPushStatus: () => Promise<void>;
   requestBrowserNotifications: () => Promise<BrowserNotifPermission>;
+  disableBrowserNotifications: () => Promise<void>;
 
   savedTutorIds: string[];
   toggleSaveTutor: (tutorId: string) => Promise<void>;
@@ -232,8 +255,10 @@ interface AppContextType {
   loginWithGoogleUser: (intendedRole?: 'learner' | 'tutor', learnerSubtype?: 'student' | 'guardian') => Promise<void>;
   logoutUser: () => Promise<void>;
   deleteMyAccount: () => Promise<void>;
-  uploadTutorDoc: (file: File) => Promise<string>;
-  uploadTutorAvatar: (file: File) => Promise<string>;
+  adminDeleteUser: (targetUid: string, displayName?: string) => Promise<void>;
+  uploadTutorDoc: (file: File, onProgress?: (info: UploadProgressInfo) => void) => Promise<string>;
+  uploadTutorAvatar: (file: File, onProgress?: (info: UploadProgressInfo) => void) => Promise<string>;
+  uploadProfileAvatar: (file: File, onProgress?: (info: UploadProgressInfo) => void) => Promise<string>;
 
   toast: ToastState | null;
   showToast: (text: string, type?: 'success' | 'info' | 'error') => void;
@@ -378,6 +403,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [browserNotifPermission, setBrowserNotifPermission] = useState<BrowserNotifPermission>(() =>
     getBrowserNotificationPermission()
   );
+  const [isPushEnabled, setIsPushEnabled] = useState(false);
+  const [isPushBusy, setIsPushBusy] = useState(false);
 
   const [savedTutorIds, setSavedTutorIds] = useState<string[]>([]);
   const [savedTuitionIds, setSavedTuitionIds] = useState<string[]>([]);
@@ -408,8 +435,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [isTutorSearchOpen, setIsTutorSearchOpen] = useState(false);
-  const [isUserManualOpen, setIsUserManualOpen] = useState(false);
+  const [marketplaceStats, setMarketplaceStats] = useState<MarketplaceStats>({
+    tutorCount: 0,
+    guardianCount: 0,
+    studentCount: 0
+  });
+  const [isMarketplaceStatsLoaded, setIsMarketplaceStatsLoaded] = useState(false);
+  const [hasMarketplaceStatsDoc, setHasMarketplaceStatsDoc] = useState(false);
+  const isTutorSearchOpen = activeView === 'search';
+  const setIsTutorSearchOpen = useCallback((open: boolean) => {
+    if (open) {
+      setActiveView('search');
+    } else {
+      setActiveViewState(prev => (prev === 'search' ? 'tutors' : prev));
+    }
+  }, [setActiveView]);
+  const isUserManualOpen = activeView === 'user-manual';
+  const setIsUserManualOpen = useCallback((open: boolean) => {
+    if (open) {
+      setActiveView('user-manual');
+    } else {
+      setActiveViewState(prev => (prev === 'user-manual' ? 'landing' : prev));
+    }
+  }, [setActiveView]);
 
   const [toast, setToast] = useState<ToastState | null>(null);
   const [isFirebaseConnected, setIsFirebaseConnected] = useState(false);
@@ -434,22 +482,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
   const handleNotificationClickRef = useRef<(notif: NotificationItem) => void>(() => {});
+  const isPushEnabledRef = useRef(false);
+  isPushEnabledRef.current = isPushEnabled;
+  const firebaseUserRef = useRef<FirebaseUser | null>(null);
+  firebaseUserRef.current = firebaseUser;
 
-  const requestBrowserNotifications = useCallback(async () => {
-    const result = await requestBrowserNotificationPermission();
-    setBrowserNotifPermission(result);
-    if (result === 'granted') {
-      showToastRef.current(
-        'Desktop / browser alerts enabled! You will receive live notifications here and outside the tab.',
-        'success'
-      );
-    } else if (result === 'denied') {
-      showToastRef.current(
-        'Browser notifications are blocked. You can allow them in your browser site settings.',
-        'info'
-      );
+  const refreshPushStatus = useCallback(async () => {
+    try {
+      const status = await getWebPushStatus(firebaseUserRef.current?.uid);
+      setBrowserNotifPermission(status.permission);
+      setIsPushEnabled(status.isSubscribed);
+    } catch {
+      setBrowserNotifPermission(getBrowserNotificationPermission());
     }
-    return result;
+  }, []);
+
+  useEffect(() => {
+    void refreshPushStatus();
+  }, [firebaseUser?.uid, refreshPushStatus]);
+
+  const requestBrowserNotifications = useCallback(async (): Promise<BrowserNotifPermission> => {
+    const uid = firebaseUserRef.current?.uid;
+    if (!uid) {
+      showToastRef.current('Please sign in with Google to turn on notifications.', 'info');
+      return getBrowserNotificationPermission();
+    }
+    setIsPushBusy(true);
+    try {
+      const res = await subscribeToWebPush(uid);
+      const nextPerm = res.permission ?? getBrowserNotificationPermission();
+      setBrowserNotifPermission(nextPerm);
+      setIsPushEnabled(res.ok);
+      showToastRef.current(res.message, res.ok ? 'success' : nextPerm === 'denied' ? 'error' : 'info');
+      return nextPerm;
+    } finally {
+      setIsPushBusy(false);
+    }
+  }, []);
+
+  const disableBrowserNotifications = useCallback(async (): Promise<void> => {
+    const uid = firebaseUserRef.current?.uid || '';
+    setIsPushBusy(true);
+    try {
+      const res = await unsubscribeFromWebPush(uid);
+      setIsPushEnabled(false);
+      setBrowserNotifPermission(getBrowserNotificationPermission());
+      showToastRef.current(res.message, 'info');
+    } finally {
+      setIsPushBusy(false);
+    }
   }, []);
 
   // Boot connection & persistent Google Auth state sync
@@ -471,25 +552,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         myPrivateContactRef.current = remotePrivateContact;
         if (remoteLearner) setLearnerProfile(remoteLearner);
 
-        if (remoteTutor) {
-          const enrichedTutor: TutorProfile = {
-            ...remoteTutor,
-            whatsappNumber: remotePrivateContact?.whatsappNumber || remoteTutor.whatsappNumber || '',
-            normalizedWhatsappNumber:
-              remotePrivateContact?.normalizedWhatsappNumber || remoteTutor.normalizedWhatsappNumber || '',
-            facebookUrl: remotePrivateContact?.facebookUrl || remoteTutor.facebookUrl || '',
-            whatsappConsent: remotePrivateContact?.whatsappConsent ?? remoteTutor.whatsappConsent ?? false,
-            contactVisibility: remotePrivateContact?.contactVisibility || remoteTutor.contactVisibility || 'authenticated'
-          };
-          setTutors(prev => {
-            const exists = prev.some(t => t.id === enrichedTutor.id || t.uid === user.uid);
-            if (exists) {
-              return prev.map(t => (t.id === enrichedTutor.id || t.uid === user.uid ? enrichedTutor : t));
-            }
-            return [enrichedTutor, ...prev];
-          });
-        }
-
         let storedPortalRole: 'learner' | 'tutor' | null = null;
         try {
           const raw = localStorage.getItem(`felow_portal_role_${user.uid}`);
@@ -501,6 +563,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const resolvedRole: UserRole = isUserAdmin
           ? 'admin'
           : storedPortalRole || (remoteAccount?.role === 'tutor' ? 'tutor' : 'learner');
+
+        let ensuredTutor = isUserAdmin ? null : remoteTutor;
+        const shouldHaveTutorDoc =
+          !isUserAdmin &&
+          (resolvedRole === 'tutor' ||
+            remoteAccount?.role === 'tutor' ||
+            Boolean(remoteAccount?.availableRoles?.includes('tutor')));
+
+        if (
+          shouldHaveTutorDoc &&
+          (!ensuredTutor ||
+            (ensuredTutor.profileVisibility !== 'public' &&
+              ensuredTutor.profileVisibility !== 'hidden'))
+        ) {
+          try {
+            ensuredTutor = await ensureTutorProfileRegisteredInFirestore(user.uid, {
+              name: remoteAccount?.name || user.displayName || 'Tutor',
+              photoURL: remoteAccount?.avatar || user.photoURL || undefined,
+              division: remoteAccount?.division || 'Dhaka',
+              district: remoteAccount?.district || 'Dhaka',
+              area: remoteAccount?.area || 'Dhanmondi'
+            });
+          } catch (ensureErr) {
+            console.warn('Could not auto-register tutor profile on auth restore:', ensureErr);
+          }
+        }
+
+        if (ensuredTutor && !isHiddenAdminAccount(ensuredTutor)) {
+          const enrichedTutor: TutorProfile = {
+            ...ensuredTutor,
+            whatsappNumber: remotePrivateContact?.whatsappNumber || ensuredTutor.whatsappNumber || '',
+            normalizedWhatsappNumber:
+              remotePrivateContact?.normalizedWhatsappNumber || ensuredTutor.normalizedWhatsappNumber || '',
+            facebookUrl: remotePrivateContact?.facebookUrl || ensuredTutor.facebookUrl || '',
+            whatsappConsent: remotePrivateContact?.whatsappConsent ?? ensuredTutor.whatsappConsent ?? false,
+            contactVisibility: remotePrivateContact?.contactVisibility || ensuredTutor.contactVisibility || 'authenticated'
+          };
+          setTutors(prev => {
+            const exists = prev.some(t => t.id === enrichedTutor.id || t.uid === user.uid);
+            if (exists) {
+              return prev.map(t => (t.id === enrichedTutor.id || t.uid === user.uid ? enrichedTutor : t));
+            }
+            return [enrichedTutor, ...prev];
+          });
+        }
 
         setCurrentUser(prev => ({
           ...prev,
@@ -526,8 +633,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
         setCurrentRole(resolvedRole);
 
+        if (user.emailVerified && !isUserAdmin) {
+          const markTutor =
+            resolvedRole === 'tutor' ||
+            remoteAccount?.role === 'tutor' ||
+            Boolean(ensuredTutor);
+          const subtype: 'student' | 'guardian' | undefined = !markTutor
+            ? (remoteLearner?.learnerType === 'student' || remoteLearner?.learnerType === 'guardian'
+                ? remoteLearner.learnerType
+                : remoteAccount?.learnerSubtype === 'student'
+                  ? 'student'
+                  : 'guardian')
+            : undefined;
+          void syncMarketplaceUserRoleInFirestore(
+            user.uid,
+            markTutor ? { markTutor: true } : { learnerSubtype: subtype }
+          );
+        }
+
         // Enforce mandatory Tutor Profile Setup Wizard before allowing Tutor Dashboard
-        if (resolvedRole === 'tutor' && (!remoteTutor || !remoteTutor.isPublished)) {
+        if (!isUserAdmin && resolvedRole === 'tutor' && (!ensuredTutor || !ensuredTutor.isPublished)) {
           setActiveView(prevView => (prevView === 'dashboard' || prevView === 'login' ? 'tutor-onboarding' : prevView));
         }
       } else {
@@ -659,7 +784,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [isAuthReady, isAuthenticated, activeView, currentRole, showToast]);
 
-  // Initial public catalog fetch (one-shot reads without opening unauthenticated WebChannel streams)
+  // Initial public catalog fetch (runs once on mount so auth changes never blank/re-jump the list)
   useEffect(() => {
     let isMounted = true;
     setIsMarketplaceLoading(true);
@@ -669,32 +794,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ])
       .then(([tutorPage, remotePosts]) => {
         if (!isMounted) return;
+        const activeUid = firebaseUserRef.current?.uid;
         setTutors(prev => {
-          const existingMine = firebaseUser?.uid
-            ? prev.find(t => t.id === firebaseUser.uid || t.uid === firebaseUser.uid)
-            : undefined;
-          const mergedRemote = tutorPage.items.map(rt => {
-            if (existingMine && (rt.id === existingMine.id || rt.uid === existingMine.uid)) {
-              return {
-                ...rt,
-                whatsappNumber: existingMine.whatsappNumber || myPrivateContactRef.current?.whatsappNumber || '',
-                normalizedWhatsappNumber:
-                  existingMine.normalizedWhatsappNumber || myPrivateContactRef.current?.normalizedWhatsappNumber || '',
-                facebookUrl: existingMine.facebookUrl || myPrivateContactRef.current?.facebookUrl || ''
-              };
+          const existingMap = new Map(prev.map(t => [t.id, t]));
+          const mergedMap = new Map<string, TutorProfile>();
+
+          tutorPage.items
+            .filter(rt => !isHiddenAdminAccount(rt))
+            .forEach(rt => {
+              const existingMine =
+                activeUid && (rt.id === activeUid || rt.uid === activeUid)
+                  ? existingMap.get(rt.id)
+                  : undefined;
+              if (existingMine) {
+                mergedMap.set(rt.id, {
+                  ...rt,
+                  whatsappNumber:
+                    existingMine.whatsappNumber || myPrivateContactRef.current?.whatsappNumber || '',
+                  normalizedWhatsappNumber:
+                    existingMine.normalizedWhatsappNumber ||
+                    myPrivateContactRef.current?.normalizedWhatsappNumber ||
+                    '',
+                  facebookUrl:
+                    existingMine.facebookUrl || myPrivateContactRef.current?.facebookUrl || ''
+                });
+              } else {
+                mergedMap.set(rt.id, rt);
+              }
+            });
+
+          // Preserve any tutors already streamed in by authenticated real-time listeners
+          prev.forEach(t => {
+            if (!isHiddenAdminAccount(t) && !mergedMap.has(t.id)) {
+              mergedMap.set(t.id, t);
             }
-            return rt;
           });
-          if (existingMine && !mergedRemote.some(t => t.id === existingMine.id)) {
-            return [existingMine, ...mergedRemote];
-          }
-          return mergedRemote;
+
+          return Array.from(mergedMap.values()).sort((a, b) => {
+            const pubDiff = Number(b.isPublished !== false) - Number(a.isPublished !== false);
+            if (pubDiff !== 0) return pubDiff;
+            const verDiff = Number(isTutorVerified(b)) - Number(isTutorVerified(a));
+            if (verDiff !== 0) return verDiff;
+            const rDiff = (b.rating || 0) - (a.rating || 0);
+            if (rDiff !== 0) return rDiff;
+            const tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+            const ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+            if (tb !== ta) return tb - ta;
+            return a.id.localeCompare(b.id);
+          });
         });
 
         setTuitionPosts(prev => {
           const remoteIds = new Set(remotePosts.map(p => p.id));
-          const myExtraPosts = firebaseUser?.uid
-            ? prev.filter(p => p.learnerId === firebaseUser.uid && !remoteIds.has(p.id))
+          const myExtraPosts = activeUid
+            ? prev.filter(p => p.learnerId === activeUid && !remoteIds.has(p.id))
             : [];
           return [...myExtraPosts, ...remotePosts];
         });
@@ -705,7 +858,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       isMounted = false;
     };
-  }, [firebaseUser?.uid]);
+  }, []);
+
+  // Live public marketplace audience counters (Tutors, Guardians, Students)
+  useEffect(() => {
+    const statsRef = doc(db, 'publicStats', 'marketplace');
+    const unsubStats = onSnapshot(
+      statsRef,
+      (snap) => {
+        setIsMarketplaceStatsLoaded(true);
+        if (!snap.exists()) {
+          setHasMarketplaceStatsDoc(false);
+          setMarketplaceStats({ tutorCount: 0, guardianCount: 0, studentCount: 0 });
+          return;
+        }
+        const d = snap.data() || {};
+        setHasMarketplaceStatsDoc(true);
+        setMarketplaceStats({
+          tutorCount: Math.max(0, Number(d.tutorCount) || 0),
+          guardianCount: Math.max(0, Number(d.guardianCount) || 0),
+          studentCount: Math.max(0, Number(d.studentCount) || 0),
+          updatedAt: toIsoDateString(d.updatedAt)
+        });
+      },
+      (err) => {
+        setIsMarketplaceStatsLoaded(true);
+        console.warn('publicStats listener fallback:', err);
+      }
+    );
+    return () => unsubStats();
+  }, []);
 
   // Real-time Listeners for Authenticated Firebase User
   useEffect(() => {
@@ -736,16 +918,92 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return withCachedReviews;
     };
 
-    const publicTutorsMap = new Map<string, TutorProfile>();
+    const publicVisibilityMap = new Map<string, TutorProfile>();
+    const publishedTutorsMap = new Map<string, TutorProfile>();
     let myOwnTutor: TutorProfile | null = null;
-    const syncTutorsState = () => {
+    let tutorSyncTimer: number | null = null;
+
+    const getTutorFingerprint = (t: TutorProfile): string =>
+      [
+        t.id,
+        t.name,
+        t.avatar,
+        t.profilePhotoURL,
+        t.university,
+        t.department,
+        t.district,
+        t.isPublished ? '1' : '0',
+        t.profileVisibility,
+        isTutorVerified(t) ? '1' : '0',
+        t.rating,
+        t.reviewCount,
+        t.expectedSalaryMin,
+        t.expectedSalaryMax,
+        t.subjects.join(','),
+        t.updatedAt || t.createdAt || '',
+        t.whatsappNumber || '',
+        t.facebookUrl || ''
+      ].join('|');
+
+    const flushTutorsState = () => {
+      if (cancelled) return;
       const merged = new Map<string, TutorProfile>();
-      publicTutorsMap.forEach((v, k) => merged.set(k, v));
-      if (myOwnTutor) {
+      publicVisibilityMap.forEach((v, k) => {
+        if (!isHiddenAdminAccount(v)) merged.set(k, v);
+      });
+      publishedTutorsMap.forEach((v, k) => {
+        if (!isHiddenAdminAccount(v)) merged.set(k, v);
+      });
+      if (myOwnTutor && !isHiddenAdminAccount(myOwnTutor)) {
         merged.set(myOwnTutor.id, myOwnTutor);
       }
-      setTutors(Array.from(merged.values()));
+
+      const sorted = Array.from(merged.values()).sort((a, b) => {
+        const pubDiff = Number(b.isPublished !== false) - Number(a.isPublished !== false);
+        if (pubDiff !== 0) return pubDiff;
+        const verDiff = Number(isTutorVerified(b)) - Number(isTutorVerified(a));
+        if (verDiff !== 0) return verDiff;
+        const rDiff = (b.rating || 0) - (a.rating || 0);
+        if (rDiff !== 0) return rDiff;
+        const tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+        const ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+        if (tb !== ta) return tb - ta;
+        return a.id.localeCompare(b.id);
+      });
+
+      setTutors(prev => {
+        const prevMap = new Map(prev.map(item => [item.id, item]));
+        let identical = prev.length === sorted.length;
+        const stabilized = sorted.map((nextItem, idx) => {
+          const prevItem = prevMap.get(nextItem.id);
+          if (prevItem && getTutorFingerprint(prevItem) === getTutorFingerprint(nextItem)) {
+            if (identical && prev[idx]?.id !== nextItem.id) identical = false;
+            return prevItem;
+          }
+          identical = false;
+          return nextItem;
+        });
+        return identical ? prev : stabilized;
+      });
     };
+
+    const syncTutorsState = () => {
+      if (cancelled) return;
+      if (tutorSyncTimer !== null) {
+        window.clearTimeout(tutorSyncTimer);
+      }
+      tutorSyncTimer = window.setTimeout(() => {
+        tutorSyncTimer = null;
+        flushTutorsState();
+      }, 60);
+    };
+
+    unsubs.push(() => {
+      if (tutorSyncTimer !== null) {
+        window.clearTimeout(tutorSyncTimer);
+        tutorSyncTimer = null;
+      }
+    });
 
     fetchTutorContactDetails(uid)
       .then((priv) => {
@@ -756,9 +1014,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           myOwnTutor = enrichTutorRecord(myOwnTutor);
           changed = true;
         }
-        const publicMine = publicTutorsMap.get(uid);
+        const publicMine = publicVisibilityMap.get(uid) || publishedTutorsMap.get(uid);
         if (publicMine) {
-          publicTutorsMap.set(uid, enrichTutorRecord(publicMine));
+          const enriched = enrichTutorRecord(publicMine);
+          if (publicVisibilityMap.has(uid)) publicVisibilityMap.set(uid, enriched);
+          if (publishedTutorsMap.has(uid)) publishedTutorsMap.set(uid, enriched);
           changed = true;
         }
         if (changed) syncTutorsState();
@@ -767,19 +1027,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'tutorProfiles'), where('isPublished', '==', true), limit(1000)),
+        query(collection(db, 'tutorProfiles'), where('profileVisibility', '==', 'public'), limit(1000)),
         (snapshot) => {
-          publicTutorsMap.clear();
+          publicVisibilityMap.clear();
           snapshot.docs.forEach(docSnap => {
             const mapped = enrichTutorRecord(mapTutorProfileDoc(docSnap));
-            if (mapped.profileVisibility !== 'hidden') {
-              publicTutorsMap.set(mapped.id, mapped);
+            if (mapped.profileVisibility !== 'hidden' && !isHiddenAdminAccount(mapped)) {
+              publicVisibilityMap.set(mapped.id, mapped);
             }
           });
           syncTutorsState();
         },
         (err) => {
-          console.warn('tutorProfiles listener fallback:', err);
+          console.warn('tutorProfiles publicVisibility listener fallback:', err);
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'tutorProfiles'), where('isPublished', '==', true), limit(1000)),
+        (snapshot) => {
+          publishedTutorsMap.clear();
+          snapshot.docs.forEach(docSnap => {
+            const mapped = enrichTutorRecord(mapTutorProfileDoc(docSnap));
+            if (mapped.profileVisibility !== 'hidden' && !isHiddenAdminAccount(mapped)) {
+              publishedTutorsMap.set(mapped.id, mapped);
+            }
+          });
+          syncTutorsState();
+        },
+        (err) => {
+          console.warn('tutorProfiles isPublished listener fallback:', err);
         }
       )
     );
@@ -788,7 +1067,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       onSnapshot(
         doc(db, 'tutorProfiles', uid),
         (docSnap) => {
-          myOwnTutor = docSnap.exists() ? enrichTutorRecord(mapTutorProfileDoc(docSnap)) : null;
+          const mapped = docSnap.exists() ? enrichTutorRecord(mapTutorProfileDoc(docSnap)) : null;
+          myOwnTutor = mapped && !isHiddenAdminAccount(mapped) ? mapped : null;
           syncTutorsState();
         },
         (err) => {
@@ -940,10 +1220,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       newlyArrived.slice(0, 3).forEach(n => {
         showToastRef.current(`${n.title} — ${n.message}`, 'info');
-        void showBrowserNotification(n.title, n.message, {
-          tag: `felow-${n.id}`,
-          onClick: () => handleNotificationClickRef.current(n)
-        });
+        if (isPushEnabledRef.current) {
+          void showBrowserNotification(n.title, n.message, {
+            tag: `felow-${n.id}`,
+            onClick: () => handleNotificationClickRef.current(n)
+          });
+        }
       });
     };
 
@@ -974,18 +1256,102 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setReports(items);
           }, err => console.warn('reports listener:', err))
         );
+        let latestUsersList: UserAccount[] = [];
+        let latestLearnersList: LearnerProfile[] = [];
+        let latestTutorsList: TutorProfile[] = [];
+        let latestPostsList: TuitionPost[] = [];
+        let usersReady = false;
+        let learnersReady = false;
+        let tutorsReady = false;
+        let reconcileTimer: number | null = null;
+
+        let lastReconcileAt = 0;
+
+        const syncVisibleAdminCollections = () => {
+          const hiddenUids = collectHiddenAdminUids(
+            latestUsersList,
+            latestTutorsList,
+            latestLearnersList
+          );
+          setAdminUsers(
+            latestUsersList.filter(u => !hiddenUids.has(u.id) && !isHiddenAdminAccount(u))
+          );
+          setAdminLearnerProfiles(
+            latestLearnersList.filter(l => !hiddenUids.has(l.uid) && !isHiddenAdminName(l.name))
+          );
+          const nextAdminTutors = latestTutorsList.filter(t => {
+            const tid = t.uid || t.id;
+            return !hiddenUids.has(tid) && !isHiddenAdminAccount(t);
+          });
+          setAdminTutorProfiles(prev => {
+            if (prev.length === nextAdminTutors.length) {
+              const prevMap = new Map(prev.map(item => [item.id, item]));
+              let same = true;
+              const stabilized = nextAdminTutors.map((item, idx) => {
+                const old = prevMap.get(item.id);
+                if (old && getTutorFingerprint(old) === getTutorFingerprint(item)) {
+                  if (prev[idx]?.id !== item.id) same = false;
+                  return old;
+                }
+                same = false;
+                return item;
+              });
+              if (same) return prev;
+              return stabilized;
+            }
+            return nextAdminTutors;
+          });
+          setAdminTuitionPosts(
+            latestPostsList.filter(
+              p => !hiddenUids.has(p.learnerId) && !isHiddenAdminName(p.learnerName)
+            )
+          );
+        };
+
+        const triggerAdminStatsReconcile = () => {
+          if (cancelled || !usersReady || !learnersReady || !tutorsReady) return;
+          const now = Date.now();
+          if (now - lastReconcileAt < 15000) return;
+          if (reconcileTimer !== null) {
+            window.clearTimeout(reconcileTimer);
+          }
+          reconcileTimer = window.setTimeout(() => {
+            reconcileTimer = null;
+            if (cancelled) return;
+            lastReconcileAt = Date.now();
+            void reconcileMarketplaceDirectoryAndStatsInFirestore(
+              latestUsersList,
+              latestTutorsList,
+              latestLearnersList
+            );
+          }, 900);
+        };
+
+        unsubs.push(() => {
+          if (reconcileTimer !== null) {
+            window.clearTimeout(reconcileTimer);
+            reconcileTimer = null;
+          }
+        });
+
         unsubs.push(
           onSnapshot(query(collection(db, 'users'), limit(500)), snap => {
             const list = snap.docs
               .map(mapUserAccountDoc)
               .sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0));
-            setAdminUsers(list);
+            latestUsersList = list;
+            usersReady = true;
+            syncVisibleAdminCollections();
+            triggerAdminStatsReconcile();
           }, err => console.warn('admin users listener:', err))
         );
         unsubs.push(
           onSnapshot(query(collection(db, 'learnerProfiles'), limit(500)), snap => {
             const list = snap.docs.map(mapLearnerProfileDoc);
-            setAdminLearnerProfiles(list);
+            latestLearnersList = list;
+            learnersReady = true;
+            syncVisibleAdminCollections();
+            triggerAdminStatsReconcile();
           }, err => console.warn('admin learnerProfiles listener:', err))
         );
         unsubs.push(
@@ -993,15 +1359,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const list = snap.docs
               .map(mapTutorProfileDoc)
               .sort((a, b) => (Date.parse(b.createdAt || b.updatedAt || '') || 0) - (Date.parse(a.createdAt || a.updatedAt || '') || 0));
-            setAdminTutorProfiles(list);
+            latestTutorsList = list;
+            tutorsReady = true;
+            syncVisibleAdminCollections();
+            triggerAdminStatsReconcile();
           }, err => console.warn('admin tutorProfiles listener:', err))
         );
         unsubs.push(
           onSnapshot(query(collection(db, 'tuitionPosts'), limit(500)), snap => {
-            const list = snap.docs
+            latestPostsList = snap.docs
               .map(mapTuitionPostDoc)
               .sort((a, b) => (Date.parse(b.createdAt || b.postedDate || '') || 0) - (Date.parse(a.createdAt || a.postedDate || '') || 0));
-            setAdminTuitionPosts(list);
+            syncVisibleAdminCollections();
           }, err => console.warn('admin tuitionPosts listener:', err))
         );
         unsubs.push(
@@ -2234,6 +2603,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const role: UserRole = isUserAdmin ? 'admin' : intendedRole;
 
+      let registeredTutor = remoteTutor;
+      if (intendedRole === 'tutor' && !registeredTutor) {
+        try {
+          registeredTutor = await ensureTutorProfileRegisteredInFirestore(fbUser.uid, {
+            name: remoteAccount?.name || fbUser.displayName || 'Tutor',
+            photoURL: remoteAccount?.avatar || fbUser.photoURL || undefined,
+            division: remoteAccount?.division || 'Dhaka',
+            district: remoteAccount?.district || 'Dhaka',
+            area: remoteAccount?.area || 'Dhanmondi'
+          });
+        } catch (regErr) {
+          console.warn('Could not verify registered tutor profile on login:', regErr);
+        }
+      }
+
+      if (registeredTutor) {
+        const enrichedTutor: TutorProfile = {
+          ...registeredTutor,
+          whatsappNumber: remotePrivateContact?.whatsappNumber || registeredTutor.whatsappNumber || '',
+          normalizedWhatsappNumber:
+            remotePrivateContact?.normalizedWhatsappNumber || registeredTutor.normalizedWhatsappNumber || '',
+          facebookUrl: remotePrivateContact?.facebookUrl || registeredTutor.facebookUrl || '',
+          whatsappConsent: remotePrivateContact?.whatsappConsent ?? registeredTutor.whatsappConsent ?? false,
+          contactVisibility: remotePrivateContact?.contactVisibility || registeredTutor.contactVisibility || 'authenticated'
+        };
+        setTutors(prev => {
+          const exists = prev.some(t => t.id === enrichedTutor.id || t.uid === fbUser.uid);
+          if (exists) {
+            return prev.map(t => (t.id === enrichedTutor.id || t.uid === fbUser.uid ? enrichedTutor : t));
+          }
+          return [enrichedTutor, ...prev];
+        });
+      }
+
       setCurrentUser(prev => ({
         ...prev,
         id: fbUser.uid,
@@ -2257,7 +2660,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
       setCurrentRole(role);
 
-      if (role === 'tutor' && (needsTutorOnboarding || !remoteTutor || !remoteTutor.isPublished)) {
+      if (role === 'tutor' && (needsTutorOnboarding || !registeredTutor || !registeredTutor.isPublished)) {
         showToast('Signed in with Google! Complete your tutor profile setup to publish.', 'info');
         setActiveView('tutor-onboarding');
       } else {
@@ -2340,25 +2743,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const uploadTutorDoc = async (file: File): Promise<string> => {
+  const adminDeleteUser = async (targetUid: string, _displayName?: string) => {
+    try {
+      await adminDeleteUserAccountInFirestore(targetUid);
+      setTutors(prev => prev.filter(t => t.id !== targetUid && t.uid !== targetUid));
+      setTuitionPosts(prev => prev.filter(p => p.learnerId !== targetUid));
+      setAdminUsers(prev => prev.filter(u => u.id !== targetUid));
+      setAdminTutorProfiles(prev => prev.filter(t => t.id !== targetUid && t.uid !== targetUid));
+      setAdminLearnerProfiles(prev => prev.filter(l => l.uid !== targetUid));
+      setAdminTuitionPosts(prev => prev.filter(p => p.learnerId !== targetUid));
+      setVerificationQueue(prev => prev.filter(v => v.tutorId !== targetUid));
+      setApplications(prev => prev.filter(a => a.tutorId !== targetUid && a.learnerId !== targetUid));
+      setInvitations(prev => prev.filter(i => i.tutorId !== targetUid && i.learnerId !== targetUid));
+      setReports(prev => prev.filter(r => r.reportedById !== targetUid && r.targetId !== targetUid));
+      setSelectedTutor(prev => (prev && (prev.id === targetUid || prev.uid === targetUid) ? null : prev));
+      setSelectedTuition(prev => (prev && prev.learnerId === targetUid ? null : prev));
+      setInspectedAdminUserId(prev => (prev === targetUid ? null : prev));
+      showToast('User deleted successfully', 'success');
+    } catch (err: any) {
+      showToast(
+        extractFriendlyErrorMessage(err, 'Could not delete user account. Please try again.'),
+        'error'
+      );
+      throw err;
+    }
+  };
+
+  const uploadTutorDoc = async (
+    file: File,
+    onProgress?: (info: UploadProgressInfo) => void
+  ): Promise<string> => {
     if (!firebaseUser) {
       throw new Error('Please sign in with Google to upload verification documents.');
     }
     try {
-      showToast(`Uploading ${file.name} to Cloud Storage...`, 'info');
-      const url = await uploadDocumentToStorage(firebaseUser.uid, file);
+      const url = await uploadDocumentToStorage(firebaseUser.uid, file, onProgress);
       if (!url) {
         throw new Error('Document upload did not return a download URL.');
       }
       showToast('Document uploaded!', 'success');
       return url;
     } catch (err: any) {
-      showToast(extractFriendlyErrorMessage(err, 'Document upload failed.'), 'error');
-      throw err;
+      const msg = extractFriendlyErrorMessage(err, 'Document upload failed.');
+      showToast(msg, 'error');
+      throw new Error(msg);
     }
   };
 
-  const uploadTutorAvatar = async (file: File): Promise<string> => {
+  const uploadTutorAvatar = async (
+    file: File,
+    onProgress?: (info: UploadProgressInfo) => void
+  ): Promise<string> => {
     if (!firebaseUser) {
       throw new Error('Please sign in with Google to upload a profile photo.');
     }
@@ -2366,9 +2801,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const previousAvatar =
       myTutorProfile?.profilePhotoURL || myTutorProfile?.avatar || currentUser.avatar || '';
     try {
-      showToast('Optimizing & uploading profile photo...', 'info');
-      const url = await uploadAvatarToStorage(uid, file);
+      const url = await uploadAvatarToStorage(uid, file, onProgress);
+      onProgress?.({
+        progress: 96,
+        bytesTransferred: file.size,
+        totalBytes: file.size,
+        stage: 'saving'
+      });
       await persistUserAvatarInFirestore(uid, url, previousAvatar);
+      onProgress?.({
+        progress: 100,
+        bytesTransferred: file.size,
+        totalBytes: file.size,
+        stage: 'saving'
+      });
 
       setCurrentUser(prev => ({
         ...prev,
@@ -2386,14 +2832,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? { ...prev, avatar: url, profilePhotoURL: url }
           : prev
       );
+      setAdminTutorProfiles(prev =>
+        prev.map(t =>
+          t.id === uid || t.uid === uid
+            ? { ...t, avatar: url, profilePhotoURL: url }
+            : t
+        )
+      );
+      setAdminUsers(prev =>
+        prev.map(u => (u.id === uid ? { ...u, avatar: url } : u))
+      );
 
       showToast('Profile photo uploaded and saved!', 'success');
       return url;
     } catch (err: any) {
-      showToast(extractFriendlyErrorMessage(err, 'Profile photo upload failed.'), 'error');
-      throw err;
+      const msg = extractFriendlyErrorMessage(err, 'Profile photo upload failed.');
+      showToast(msg, 'error');
+      throw new Error(msg);
     }
   };
+
+  const uploadProfileAvatar = uploadTutorAvatar;
 
   return (
     <AppContext.Provider
@@ -2432,9 +2891,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         inspectedAdminUserId,
         setInspectedAdminUserId,
         openAdminUserProfile,
+        marketplaceStats,
+        isMarketplaceStatsLoaded,
+        hasMarketplaceStatsDoc,
         isMarketplaceLoading,
         browserNotifPermission,
+        isPushEnabled,
+        isPushBusy,
+        refreshPushStatus,
         requestBrowserNotifications,
+        disableBrowserNotifications,
         savedTutorIds,
         toggleSaveTutor,
         savedTuitionIds,
@@ -2503,8 +2969,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loginWithGoogleUser,
         logoutUser,
         deleteMyAccount,
+        adminDeleteUser,
         uploadTutorDoc,
         uploadTutorAvatar,
+        uploadProfileAvatar,
         toast,
         showToast
       }}

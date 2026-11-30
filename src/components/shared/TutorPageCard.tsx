@@ -86,10 +86,12 @@ export const TutorPageCard: React.FC<TutorPageCardProps> = ({ tutor }) => {
           <img
             src={tutor.profilePhotoURL || tutor.avatar || DEFAULT_PLACEHOLDER_AVATAR}
             alt={tutor.name}
+            width={128}
+            height={96}
             referrerPolicy="no-referrer"
             loading="lazy"
             decoding="async"
-            className="w-20 h-24 sm:w-28 sm:h-32 rounded-2xl object-cover object-top border border-[#EFEAE7] shrink-0 bg-[#F6F4F3]"
+            className="w-28 min-h-[84px] sm:w-32 sm:min-h-[96px] aspect-[4/3] rounded-2xl object-cover object-top border border-[#EFEAE7] shrink-0 bg-[#F6F4F3]"
           />
           <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex flex-wrap items-center gap-1.5">

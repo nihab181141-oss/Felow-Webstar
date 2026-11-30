@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Check,
   ExternalLink,
+  Eye,
   UserPlus,
   FileText,
   Bell,
@@ -16,10 +17,14 @@ import {
   X,
   GraduationCap,
   BookOpen,
-  UserCheck
+  UserCheck,
+  Trash2,
+  Loader2
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { sanitizeSafeHttpUrl } from '../../utils/contactLinks';
+import { isHiddenAdminAccount } from '../../utils/adminVisibility';
+import { computeMarketplaceAudienceCounts } from '../../utils/marketplaceCounts';
+import { sanitizeSafeMediaUrl } from '../../utils/contactLinks';
 import { formatRelativeTime, isWithinLast24Hours } from '../../utils/notifications';
 import { matchesTutorSearchQuery } from '../../utils/tutorSearch';
 import { DEFAULT_PLACEHOLDER_AVATAR, LearnerProfile, TutorProfile, UserAccount } from '../../types';
@@ -48,6 +53,7 @@ interface UnifiedAdminPerson {
 
 export const AdminDashboard: React.FC = () => {
   const {
+    currentUser,
     verificationQueue,
     approveVerification,
     rejectVerification,
@@ -66,13 +72,19 @@ export const AdminDashboard: React.FC = () => {
     viewTutorDetail,
     viewTuitionDetail,
     browserNotifPermission,
-    requestBrowserNotifications
+    isPushEnabled,
+    isPushBusy,
+    requestBrowserNotifications,
+    adminDeleteUser
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('activity');
   const [directorySearch, setDirectorySearch] = useState('');
   const [directoryRoleFilter, setDirectoryRoleFilter] = useState<DirectoryRoleFilter>('all');
   const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
+  const [previewDoc, setPreviewDoc] = useState<{ title: string; url: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ uid: string; name: string } | null>(null);
+  const [isDeletingUser, setIsDeletingUser] = useState(false);
 
   const pendingVerifications = verificationQueue.filter(v => v.status === 'pending');
   const pendingReports = reports.filter(r => r.status !== 'resolved');
@@ -127,24 +139,32 @@ export const AdminDashboard: React.FC = () => {
     const learnerMap = new Map<string, LearnerProfile>();
 
     adminUsers.forEach(u => {
+      if (isHiddenAdminAccount(u)) return;
       uidSet.add(u.id);
       userMap.set(u.id, u);
     });
     adminTutorProfiles.forEach(t => {
+      if (isHiddenAdminAccount(t)) return;
       const uid = t.uid || t.id;
       uidSet.add(uid);
       tutorMap.set(uid, t);
     });
     adminLearnerProfiles.forEach(l => {
+      if (isHiddenAdminAccount({ name: l.name })) return;
       uidSet.add(l.uid);
       learnerMap.set(l.uid, l);
     });
 
     return Array.from(uidSet)
-      .map(uid => {
+      .map((uid): UnifiedAdminPerson | null => {
         const user = userMap.get(uid);
         const tutor = tutorMap.get(uid);
         const learner = learnerMap.get(uid);
+        const name = tutor?.name || learner?.name || user?.name || 'Registered User';
+        const email = user?.email || tutor?.email || '';
+        if (isHiddenAdminAccount({ email, name, role: user?.role })) {
+          return null;
+        }
         const isTutor = Boolean(tutor || user?.role === 'tutor');
         const isDraftTutor = Boolean(tutor && !tutor.isPublished);
         const roleLabel = tutor
@@ -163,8 +183,8 @@ export const AdminDashboard: React.FC = () => {
 
         return {
           uid,
-          name: tutor?.name || learner?.name || user?.name || 'Registered User',
-          email: user?.email || tutor?.email || '',
+          name,
+          email,
           avatar:
             tutor?.profilePhotoURL ||
             tutor?.avatar ||
@@ -181,6 +201,7 @@ export const AdminDashboard: React.FC = () => {
           learner
         };
       })
+      .filter((item): item is UnifiedAdminPerson => item !== null)
       .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
   }, [adminUsers, adminTutorProfiles, adminLearnerProfiles]);
 
@@ -189,24 +210,22 @@ export const AdminDashboard: React.FC = () => {
     const openTuitionPosts = adminTuitionPosts.filter(p => p.status === 'open').length;
     const publishedTutorPosts = adminTutorProfiles.filter(t => t.isPublished !== false).length;
     const draftTutorPosts = adminTutorProfiles.length - publishedTutorPosts;
-    const totalTutors = unifiedDirectory.filter(p => p.isTutor).length;
-    const totalGuardians = unifiedDirectory.filter(
-      p => !p.isTutor && p.roleLabel === 'Guardian'
-    ).length;
-    const totalStudents = unifiedDirectory.filter(
-      p => !p.isTutor && p.roleLabel === 'Student'
-    ).length;
+    const audienceCounts = computeMarketplaceAudienceCounts(
+      adminUsers,
+      adminTutorProfiles,
+      adminLearnerProfiles
+    );
 
     return {
       totalTuitionPosts,
       openTuitionPosts,
       publishedTutorPosts,
       draftTutorPosts,
-      totalTutors,
-      totalGuardians,
-      totalStudents
+      totalTutors: audienceCounts.tutorCount,
+      totalGuardians: audienceCounts.guardianCount,
+      totalStudents: audienceCounts.studentCount
     };
-  }, [adminTuitionPosts, adminTutorProfiles, unifiedDirectory]);
+  }, [adminTuitionPosts, adminTutorProfiles, adminUsers, adminLearnerProfiles]);
 
   const filteredDirectory = useMemo(() => {
     const q = directorySearch.trim().toLowerCase();
@@ -253,7 +272,7 @@ export const AdminDashboard: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
-              {browserNotifPermission === 'granted' ? (
+              {isPushEnabled ? (
                 <div className="h-9 px-3.5 rounded-full bg-[#E8F8EE] border border-[#C6EBD5] text-[#15803D] text-xs font-bold inline-flex items-center gap-1.5">
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                   <span>Outside Alerts Active</span>
@@ -261,8 +280,9 @@ export const AdminDashboard: React.FC = () => {
               ) : browserNotifPermission !== 'unsupported' ? (
                 <button
                   type="button"
+                  disabled={isPushBusy}
                   onClick={requestBrowserNotifications}
-                  className="h-9 px-4 rounded-full bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
+                  className="h-9 px-4 rounded-full bg-[#EB624B] hover:bg-[#DC533D] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
                 >
                   <BellRing className="w-3.5 h-3.5 shrink-0" />
                   <span>
@@ -803,6 +823,19 @@ export const AdminDashboard: React.FC = () => {
                         <span>Inspect</span>
                         <ArrowUpRight className="w-3 h-3" />
                       </button>
+                      {person.uid !== currentUser.id &&
+                        !isHiddenAdminAccount({ email: person.email, name: person.name }) && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget({ uid: person.uid, name: person.name })}
+                            aria-label={`Delete ${person.name}`}
+                            title={`Delete ${person.name}`}
+                            className="h-8 px-2.5 rounded-full bg-[#FFEBE6] hover:bg-[#FAD5CB] border border-[#F5C5B8] text-[#B91C1C] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+                          >
+                            <Trash2 className="w-3 h-3 shrink-0" />
+                            <span className="hidden sm:inline">Delete</span>
+                          </button>
+                        )}
                     </div>
                   </div>
                 ))}
@@ -902,18 +935,50 @@ export const AdminDashboard: React.FC = () => {
                         {item.university} · {item.verificationType} · {item.documentName}
                       </div>
                       {(() => {
-                        const safeDocUrl = sanitizeSafeHttpUrl(item.documentUrl);
+                        const safeDocUrl = sanitizeSafeMediaUrl(item.documentUrl);
                         if (!safeDocUrl) return null;
+                        if (safeDocUrl.startsWith('data:')) {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewDoc({
+                                  title: `${item.tutorName} — ${item.verificationType}`,
+                                  url: safeDocUrl
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#C94A35] hover:underline pt-1 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Preview Uploaded Document</span>
+                            </button>
+                          );
+                        }
                         return (
-                          <a
-                            href={safeDocUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#C94A35] hover:underline pt-1"
-                          >
-                            <span>View Uploaded Document</span>
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
+                          <div className="flex flex-wrap items-center gap-3 pt-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewDoc({
+                                  title: `${item.tutorName} — ${item.verificationType}`,
+                                  url: safeDocUrl
+                                })
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#18181B] hover:text-[#C94A35] hover:underline cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Preview</span>
+                            </button>
+                            <a
+                              href={safeDocUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-[#C94A35] hover:underline"
+                            >
+                              <span>Open Original</span>
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          </div>
                         );
                       })()}
                     </div>
@@ -1010,6 +1075,112 @@ export const AdminDashboard: React.FC = () => {
         userId={inspectedAdminUserId}
         onClose={() => setInspectedAdminUserId(null)}
       />
+
+      {previewDoc && (
+        <div
+          className="fixed inset-0 z-50 bg-[#18181B]/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewDoc(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={previewDoc.title}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl bg-white rounded-[28px] border border-[#EFEAE7] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
+          >
+            <div className="px-5 py-3.5 border-b border-[#EFEAE7] flex items-center justify-between gap-3">
+              <div className="font-display text-sm sm:text-base font-extrabold text-[#18181B] truncate">
+                {previewDoc.title}
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewDoc(null)}
+                aria-label="Close document preview"
+                className="w-9 h-9 rounded-full bg-[#F6F4F3] hover:bg-[#EAE4E1] flex items-center justify-center text-[#18181B] cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 sm:p-6 bg-[#FCFBFA] overflow-auto flex-1 flex items-center justify-center">
+              {previewDoc.url.startsWith('data:application/pdf') ? (
+                <iframe
+                  src={previewDoc.url}
+                  title={previewDoc.title}
+                  className="w-full h-[68vh] rounded-2xl border border-[#EFEAE7] bg-white"
+                />
+              ) : (
+                <img
+                  src={previewDoc.url}
+                  alt={previewDoc.title}
+                  className="max-w-full max-h-[68vh] object-contain rounded-2xl border border-[#EFEAE7] bg-white"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-[#18181B]/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !isDeletingUser && setDeleteTarget(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm delete user"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-[24px] border border-[#EFEAE7] shadow-2xl p-5 sm:p-6 space-y-4 text-left"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-full bg-[#FFEBE6] border border-[#FAD5CB] text-[#B91C1C] flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="font-display text-base font-extrabold text-[#18181B]">
+                  Delete User Account
+                </h3>
+                <p className="text-xs sm:text-sm text-[#52525B] leading-relaxed">
+                  Are you sure? This will permanently delete {deleteTarget.name}&apos;s account.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isDeletingUser}
+                onClick={() => setDeleteTarget(null)}
+                className="h-9 px-4 rounded-full bg-[#F6F4F3] hover:bg-[#EAE4E1] text-xs font-semibold text-[#18181B] cursor-pointer disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingUser}
+                onClick={async () => {
+                  if (isDeletingUser) return;
+                  setIsDeletingUser(true);
+                  try {
+                    await adminDeleteUser(deleteTarget.uid, deleteTarget.name);
+                    setDeleteTarget(null);
+                  } finally {
+                    setIsDeletingUser(false);
+                  }
+                }}
+                className="h-9 px-5 rounded-full bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {isDeletingUser ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{isDeletingUser ? 'Deleting...' : 'Delete Permanently'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="max-w-5xl mx-auto px-3 sm:px-6 pt-12 pb-6 flex justify-center">
         <img

@@ -8,8 +8,6 @@ import { SeoHead } from './components/seo/SeoHead';
 import { PublicFooter } from './components/shared/PublicFooter';
 import { ErrorBoundary } from './components/shared/ErrorBoundary';
 import { OfflineBanner } from './components/shared/OfflineBanner';
-import { TutorAccountSearchModal } from './components/shared/TutorAccountSearchModal';
-import { UserManualModal } from './components/shared/UserManualModal';
 import { CheckCircle2, Info, AlertCircle } from 'lucide-react';
 
 // Lazy-load secondary full-page views and modals for fast initial landing paint
@@ -30,6 +28,12 @@ const ForGuardiansPage = lazy(() =>
 );
 const BecomeTutorPage = lazy(() =>
   import('./components/pages/BecomeTutorPage').then(m => ({ default: m.BecomeTutorPage }))
+);
+const SearchTutorsPage = lazy(() =>
+  import('./components/pages/SearchTutorsPage').then(m => ({ default: m.SearchTutorsPage }))
+);
+const UserManualPage = lazy(() =>
+  import('./components/pages/UserManualPage').then(m => ({ default: m.UserManualPage }))
 );
 const NotFoundPage = lazy(() =>
   import('./components/pages/NotFoundPage').then(m => ({ default: m.NotFoundPage }))
@@ -84,6 +88,8 @@ const MainAppContent: React.FC = () => {
 
   const isPublicFooterVisible =
     isDirectoryView ||
+    activeView === 'search' ||
+    activeView === 'user-manual' ||
     activeView === 'tutor-detail' ||
     activeView === 'tuition-detail' ||
     activeView === 'about' ||
@@ -104,6 +110,7 @@ const MainAppContent: React.FC = () => {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const prefetch = () => {
+      void import('./components/pages/SearchTutorsPage');
       void import('./components/tutors/TutorFullProfilePage');
       void import('./components/dashboards/LearnerDashboard');
       void import('./components/dashboards/TutorDashboard');
@@ -138,6 +145,8 @@ const MainAppContent: React.FC = () => {
         )}
 
         <Suspense fallback={<ViewFallback />}>
+          {activeView === 'search' && <SearchTutorsPage />}
+          {activeView === 'user-manual' && <UserManualPage />}
           {activeView === 'tutor-detail' && <TutorFullProfilePage />}
           {activeView === 'tuition-detail' && <TuitionFullDetailPage />}
           {activeView === 'about' && <AboutPage />}
@@ -175,8 +184,6 @@ const MainAppContent: React.FC = () => {
           />
         )}
       </Suspense>
-      <TutorAccountSearchModal />
-      <UserManualModal />
       <AuthModal />
 
       {toast && (

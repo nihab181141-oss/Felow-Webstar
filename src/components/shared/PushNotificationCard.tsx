@@ -1,87 +1,108 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Bell, BellOff, BellRing, CheckCircle2, Loader2, Send, AlertCircle } from 'lucide-react';
+import { Bell, CheckCircle2, Loader2, Send, AlertCircle } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
   getWebPushStatus,
   sendTestWebPush,
-  subscribeToWebPush,
-  unsubscribeFromWebPush,
   WebPushStatus
 } from '../../utils/webPush';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export const PushNotificationCard: React.FC = () => {
-  const { currentUser, isAuthenticated, language } = useApp();
+  const {
+    currentUser,
+    isAuthenticated,
+    language,
+    isPushEnabled,
+    isPushBusy,
+    requestBrowserNotifications,
+    disableBrowserNotifications,
+    refreshPushStatus,
+    showToast
+  } = useApp();
   const isBn = language === 'bn';
 
   const [status, setStatus] = useState<WebPushStatus | null>(null);
-  const [busy, setBusy] = useState<'enable' | 'disable' | 'test' | null>(null);
+  const [testing, setTesting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  const refreshStatus = useCallback(async () => {
-    const next = await getWebPushStatus();
+  const syncLocalStatus = useCallback(async () => {
+    const next = await getWebPushStatus(currentUser?.id);
     setStatus(next);
-  }, []);
+  }, [currentUser?.id]);
 
   useEffect(() => {
-    void refreshStatus();
-  }, [refreshStatus]);
+    void syncLocalStatus();
+  }, [syncLocalStatus, isPushEnabled]);
 
-  const handleEnable = async () => {
+  const isOn = Boolean(isPushEnabled && status?.isSubscribed);
+  const isBlocked = status?.permission === 'denied';
+  const isUnsupported = status !== null && !status.supported;
+  const busy = isPushBusy || testing;
+
+  const handleToggle = async () => {
+    if (busy) return;
+    setFeedback(null);
+
     if (!isAuthenticated || !currentUser?.id) {
-      setFeedback({
-        type: 'error',
-        text: isBn ? 'অনুগ্রহ করে প্রথমে Google দিয়ে সাইন ইন করুন।' : 'Please sign in first to enable push alerts.'
-      });
+      const msg = isBn
+        ? 'নোটিফিকেশন চালু করতে অনুগ্রহ করে প্রথমে Google দিয়ে সাইন ইন করুন।'
+        : 'Please sign in first to manage notifications.';
+      setFeedback({ type: 'error', text: msg });
+      showToast(msg, 'info');
       return;
     }
-    setBusy('enable');
-    setFeedback(null);
-    try {
-      const result = await subscribeToWebPush(currentUser.id);
-      setFeedback({ type: result.ok ? 'success' : 'error', text: result.message });
-      await refreshStatus();
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to enable push notifications.'
-      });
-    } finally {
-      setBusy(null);
-    }
-  };
 
-  const handleDisable = async () => {
-    setBusy('disable');
-    setFeedback(null);
-    try {
-      const result = await unsubscribeFromWebPush(currentUser.id);
-      setFeedback({ type: result.ok ? 'success' : 'error', text: result.message });
-      await refreshStatus();
-    } catch (err) {
+    if (isOn) {
+      await disableBrowserNotifications();
+      await syncLocalStatus();
       setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to disable push notifications.'
+        type: 'success',
+        text: isBn ? 'নোটিফিকেশন বন্ধ করা হয়েছে।' : 'Notifications turned off'
       });
-    } finally {
-      setBusy(null);
+    } else {
+      await requestBrowserNotifications();
+      await refreshPushStatus();
+      const next = await getWebPushStatus(currentUser.id);
+      setStatus(next);
+      if (next.isSubscribed) {
+        setFeedback({
+          type: 'success',
+          text: isBn ? 'নোটিফিকেশন চালু হয়েছে।' : 'Notifications turned on'
+        });
+      } else if (next.permission === 'denied') {
+        setFeedback({
+          type: 'error',
+          text: isBn
+            ? 'ব্রাউজার থেকে পারমিশন ব্লক করা আছে। অনুগ্রহ করে ব্রাউজার সেটিংস থেকে Notifications Allow করুন।'
+            : 'Permission blocked, please allow notifications from your browser settings.'
+        });
+      } else if (!next.supported) {
+        setFeedback({
+          type: 'error',
+          text: next.unsupportedReason || 'Notifications are not supported on this browser tab.'
+        });
+      }
     }
   };
 
   const handleTestPush = async () => {
-    setBusy('test');
+    if (busy) return;
+    setTesting(true);
     setFeedback(null);
     try {
       const result = await sendTestWebPush(
         'FeLoW WebStaR',
         isBn
-          ? 'অভিনন্দন! আপনার ডিভাইসে পুশ নোটিফিকেশন সঠিকভাবে কাজ করছে।'
-          : 'Web Push alerts are connected and active on this device.',
-        '/dashboard'
+          ? 'অভিনন্দন! আপনার ডিভাইসে নোটিফিকেশন সঠিকভাবে কাজ করছে।'
+          : 'Notifications are turned on and working on this device.',
+        '/dashboard',
+        currentUser?.id
       );
       setFeedback({ type: result.ok ? 'success' : 'error', text: result.message });
+      showToast(result.message, result.ok ? 'success' : 'error');
     } finally {
-      setBusy(null);
+      setTesting(false);
     }
   };
 
@@ -98,8 +119,8 @@ export const PushNotificationCard: React.FC = () => {
             </h2>
             <p className="text-[11px] text-[#6B6B6B]">
               {isBn
-                ? 'অ্যাপ বন্ধ থাকলেও নতুন টিউশন ও প্রোপোজাল অ্যালার্ট পান'
-                : 'Receive tuition & proposal alerts even when the app is closed'}
+                ? 'নতুন টিউশন, আবেদন ও ইনভাইটেশনের তাৎক্ষণিক অ্যালার্ট পান'
+                : 'Get instant alerts for tuition posts, proposals & invitations'}
             </p>
           </div>
         </div>
@@ -110,87 +131,92 @@ export const PushNotificationCard: React.FC = () => {
       {status === null ? (
         <div className="p-3 rounded-2xl bg-[#F8F6F5] border border-[#EFEAE7] text-[#6B6B6B] flex items-center gap-2">
           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-          <span>{isBn ? 'পুশ স্ট্যাটাস যাচাই হচ্ছে...' : 'Checking device notification status...'}</span>
+          <span>{isBn ? 'অ্যালার্ট স্ট্যাটাস যাচাই হচ্ছে...' : 'Checking device notification status...'}</span>
         </div>
-      ) : !status.supported ? (
+      ) : isUnsupported ? (
         <div className="p-3.5 rounded-2xl bg-[#F8F6F5] border border-[#EFEAE7] text-[#52525B] leading-relaxed">
-          {isBn
-            ? 'এই ব্রাউজারে Web Push সমর্থিত নয়। iOS-এ প্রথমে Safari থেকে "Add to Home Screen" ব্যবহার করে অ্যাপটি ইনস্টল করুন।'
-            : 'Web Push is not supported in this browser tab. On iPhone/iPad, install FeLoW to your Home Screen first via Safari Share → Add to Home Screen.'}
+          {status.unsupportedReason ||
+            (isBn
+              ? 'এই ব্রাউজারে নোটিফিকেশন সমর্থিত নয়। iPhone/iPad-এ Safari Share → Add to Home Screen দিয়ে অ্যাপটি ইনস্টল করুন।'
+              : 'Notifications are not supported in this browser tab. On iPhone/iPad, install FeLoW WebStaR to your Home Screen first via Safari Share → Add to Home Screen.')}
         </div>
-      ) : status.permission === 'denied' ? (
+      ) : isBlocked ? (
         <div className="p-3.5 rounded-2xl bg-[#FFEBE6] border border-[#FAD5CB] text-[#9A3412] flex items-start gap-2 leading-relaxed">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
             {isBn
-              ? 'ব্রাউজার সেটিংস থেকে এই সাইটের নোটিফিকেশন ব্লক করা আছে। চালু করতে ব্রাউজারের Lock/Settings আইকন থেকে Notifications অনুমোদন করুন।'
-              : 'Notifications are currently blocked in your browser settings. Allow notifications in site permissions to subscribe.'}
+              ? 'পারমিশন ব্লক করা আছে। অনুগ্রহ করে ব্রাউজারের সাইট সেটিংস (Lock আইকন) থেকে Notifications অনুমোদন করুন এবং রিলোড দিন।'
+              : 'Permission blocked, please allow notifications from your browser settings (site lock icon → Notifications → Allow), then reload.'}
           </span>
-        </div>
-      ) : status.isSubscribed ? (
-        <div className="space-y-3">
-          <div className="p-3.5 rounded-2xl bg-[#E8F8EE] border border-[#C6EBD5] text-[#15803D] flex items-center justify-between gap-2">
-            <span className="font-semibold flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>
-                {isBn
-                  ? 'এই ডিভাইসে পুশ নোটিফিকেশন চালু আছে'
-                  : 'Push notifications active on this device'}
-              </span>
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleTestPush}
-              disabled={busy !== null}
-              className="h-9 px-4 rounded-full bg-[#18181B] hover:bg-[#27272A] disabled:opacity-60 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-            >
-              {busy === 'test' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              ) : (
-                <Send className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span>{isBn ? 'টেস্ট পুশ পাঠান' : 'Send Test Push'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleDisable}
-              disabled={busy !== null}
-              className="h-9 px-4 rounded-full bg-[#F6F4F3] hover:bg-[#EAE4E1] disabled:opacity-60 text-[#18181B] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-            >
-              {busy === 'disable' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              ) : (
-                <BellOff className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span>{isBn ? 'বন্ধ করুন' : 'Disable Push'}</span>
-            </button>
-          </div>
         </div>
       ) : (
         <div className="space-y-3">
-          <div className="p-3.5 rounded-2xl bg-[#F8F6F5] border border-[#EFEAE7] text-[#52525B] leading-relaxed">
-            {isBn
-              ? 'ক্লিক করার পরেই কেবল আপনার ডিভাইসে নোটিফিকেশন পারমিশন চাওয়া হবে।'
-              : 'Notification permission is only requested when you explicitly click Enable Notifications below.'}
+          {/* Persistent ON / OFF Toggle Row */}
+          <div className="p-3.5 rounded-2xl bg-[#F8F6F5] border border-[#EFEAE7] flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="font-bold text-[#18181B] flex items-center gap-1.5">
+                {isOn && <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0" />}
+                <span>
+                  {isOn
+                    ? isBn
+                      ? 'নোটিফিকেশন চালু আছে (ON)'
+                      : 'Notifications ON'
+                    : isBn
+                      ? 'নোটিফিকেশন বন্ধ আছে (OFF)'
+                      : 'Notifications OFF'}
+                </span>
+              </div>
+              <div className="text-[11px] text-[#6B6B6B] mt-0.5 leading-relaxed">
+                {isOn
+                  ? status.mode === 'push'
+                    ? isBn
+                      ? 'ব্যাকগ্রাউন্ড ও লাইভ অ্যালার্ট এই ডিভাইসে সক্রিয় রয়েছে।'
+                      : 'Live & background alerts are active on this device.'
+                    : isBn
+                      ? 'এই ডিভাইসে তাৎক্ষণিক ব্রাউজার ও ইন-অ্যাপ অ্যালার্ট চালু রয়েছে।'
+                      : 'Instant browser & in-app alerts are active on this device.'
+                  : isBn
+                    ? 'টিউশন ও প্রোপোজাল অ্যালার্ট পেতে সুইচটি ON করুন।'
+                    : 'Toggle ON to receive tuition & invitation alerts.'}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isOn}
+              aria-label={isOn ? 'Turn off notifications' : 'Turn on notifications'}
+              disabled={busy}
+              onClick={handleToggle}
+              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EB624B] ${
+                isOn ? 'bg-[#15803D]' : 'bg-[#D6D0CC]'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition-transform ${
+                  isOn ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handleEnable}
-            disabled={busy !== null}
-            className="h-10 px-5 rounded-full bg-[#EB624B] hover:bg-[#DC533D] disabled:opacity-60 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-          >
-            {busy === 'enable' ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-            ) : (
-              <BellRing className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span>{isBn ? 'নোটিফিকেশন চালু করুন' : 'Enable Notifications'}</span>
-          </button>
+          {isOn && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleTestPush}
+                disabled={busy}
+                className="h-9 px-4 rounded-full bg-[#18181B] hover:bg-[#27272A] disabled:opacity-60 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                {testing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Send className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{isBn ? 'টেস্ট অ্যালার্ট পাঠান' : 'Send Test Alert'}</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 

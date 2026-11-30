@@ -3,6 +3,7 @@ import { MotionConfig, motion, AnimatePresence } from 'motion/react';
 import {
   Users,
   Briefcase,
+  Search,
   PlusCircle,
   User,
   GraduationCap,
@@ -19,7 +20,7 @@ import { useApp } from '../context/AppContext';
 import { BrandWordmark } from './shared/BrandWordmark';
 import { PWAInstallButton } from './shared/PWAInstallButton';
 
-type DockTabId = 'tutors' | 'tuitions' | 'post' | 'account';
+type DockTabId = 'tutors' | 'tuitions' | 'search' | 'post' | 'account';
 
 export const MobileBottomNav: React.FC = () => {
   const {
@@ -32,7 +33,6 @@ export const MobileBottomNav: React.FC = () => {
     currentRole,
     isAuthenticated,
     openLoginForPortal,
-    setIsUserManualOpen,
     openCreateTuitionModal,
     isPostTuitionOpen,
     logoutUser,
@@ -65,6 +65,9 @@ export const MobileBottomNav: React.FC = () => {
       activeView === 'tutor-onboarding'
     ) {
       return 'account';
+    }
+    if (activeView === 'search') {
+      return 'search';
     }
     if (activeView === 'tuition-detail' || (isDirectoryView && directoryTab === 'tuitions')) {
       return 'tuitions';
@@ -99,6 +102,13 @@ export const MobileBottomNav: React.FC = () => {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+    if (tab === 'search') {
+      setIsAccountOpen(false);
+      setMobileDetailOpen(false);
+      setActiveView('search');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     if (tab === 'post') {
       requireAuthOrRun(openCreateTuitionModal);
       return;
@@ -121,6 +131,11 @@ export const MobileBottomNav: React.FC = () => {
       id: 'tuitions',
       label: isBn ? 'টিউশন' : 'Tuitions',
       icon: Briefcase
+    },
+    {
+      id: 'search',
+      label: isBn ? 'খুঁজুন' : 'Search',
+      icon: Search
     },
     {
       id: 'post',
@@ -260,7 +275,8 @@ export const MobileBottomNav: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setIsAccountOpen(false);
-                  setIsUserManualOpen(true);
+                  setActiveView('user-manual');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
                 className="p-3.5 rounded-[22px] bg-[#FFF4D6] border border-[#F8E4AE] text-left space-y-1.5 cursor-pointer active:scale-[0.98] transition-transform"
               >
@@ -347,12 +363,12 @@ export const MobileBottomNav: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Standard Docked 4-Option Bottom Navigation Bar with Sliding Icon-to-Icon Transition */}
+      {/* Standard Docked 5-Option Bottom Navigation Bar with Sliding Icon-to-Icon Transition */}
       <nav
         aria-label="Mobile docked navigation"
         className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/92 backdrop-blur-md border-t border-[#EFEAE7] shadow-[0_-4px_24px_rgba(24,24,27,0.05)] pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="grid grid-cols-4 h-16 max-w-lg mx-auto px-1.5">
+        <div className="grid grid-cols-5 h-16 max-w-lg mx-auto px-1">
           {dockItems.map(item => {
             const Icon = item.icon;
             const isActive = activeDockTab === item.id;
@@ -365,19 +381,19 @@ export const MobileBottomNav: React.FC = () => {
                 onClick={() => handleDockSelect(item.id)}
                 aria-current={isActive ? 'page' : undefined}
                 aria-expanded={item.id === 'account' ? isAccountOpen : undefined}
-                className="relative flex flex-col items-center justify-center gap-0.5 cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#18181B] rounded-xl"
+                className="relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#18181B] rounded-xl px-0.5"
               >
                 {/* Smooth Sliding Top Bar */}
                 {isActive && (
                   <motion.span
                     layoutId="docked-nav-top-bar"
                     transition={{ type: 'spring', stiffness: 580, damping: 38, mass: 0.5 }}
-                    className="absolute top-0 w-9 h-[3px] rounded-b-full bg-[#18181B]"
+                    className="absolute top-0 w-8 h-[3px] rounded-b-full bg-[#18181B]"
                   />
                 )}
 
                 {/* Smooth Sliding Pill Highlight Behind Icon */}
-                <div className="relative flex items-center justify-center w-12 h-7">
+                <div className="relative flex items-center justify-center w-10 h-7">
                   {isActive && (
                     <motion.span
                       layoutId="docked-nav-pill"
@@ -401,18 +417,18 @@ export const MobileBottomNav: React.FC = () => {
                         : 'text-[#6B6B6B]'
                     }`}
                   >
-                    <Icon className="w-[19px] h-[19px] shrink-0" />
+                    <Icon className="w-[18px] h-[18px] shrink-0" />
                   </motion.span>
 
                   {item.badge ? (
-                    <span className="absolute -top-0.5 right-1.5 z-20 min-w-[15px] h-[15px] px-1 rounded-full bg-[#EB624B] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                    <span className="absolute -top-0.5 right-0.5 z-20 min-w-[15px] h-[15px] px-1 rounded-full bg-[#EB624B] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
                       {item.badge > 9 ? '9+' : item.badge}
                     </span>
                   ) : null}
                 </div>
 
                 <span
-                  className={`text-[11px] leading-none transition-colors duration-150 ${
+                  className={`text-[10px] sm:text-[11px] leading-none truncate max-w-full transition-colors duration-150 ${
                     isActive
                       ? 'font-bold text-[#18181B]'
                       : isPostTab
