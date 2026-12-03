@@ -4,6 +4,7 @@ export type RouteView =
   | 'tutor-detail'
   | 'tuitions'
   | 'tuition-detail'
+  | 'posts'
   | 'search'
   | 'user-manual'
   | 'how-it-works'
@@ -155,6 +156,9 @@ export function parseAppRoute(pathname: string): ParsedAppRoute {
   if (path === '/tuitions') {
     return { view: 'tuitions', directoryTab: 'tuitions' };
   }
+  if (path === '/posts') {
+    return { view: 'posts', directoryTab: 'tuitions' };
+  }
   if (path === '/search') {
     return { view: 'search', directoryTab: 'tutors' };
   }
@@ -230,6 +234,8 @@ export function buildPathForView(
       return options?.tutorId ? `/tutors/${encodeURIComponent(options.tutorId)}` : '/tutors';
     case 'tuition-detail':
       return options?.tuitionId ? `/tuitions/${encodeURIComponent(options.tuitionId)}` : '/tuitions';
+    case 'posts':
+      return '/posts';
     case 'search':
       return '/search';
     case 'user-manual':

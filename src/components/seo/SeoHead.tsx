@@ -295,6 +295,29 @@ export const SeoHead: React.FC = () => {
           ]
         };
       }
+    } else if (activeView === 'posts') {
+      title = 'Post a Tuition Requirement | Create & Manage Posts | FeLoW WebStaR';
+      description =
+        'Publish a free home or online tuition circular and manage your tuition posts directly on FeLoW WebStaR across Bangladesh.';
+      canonical = `${PRODUCTION_BASE_URL}/posts`;
+      jsonLd = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: 'Home', item: `${PRODUCTION_BASE_URL}/` },
+              { '@type': 'ListItem', position: 2, name: 'Posts', item: canonical }
+            ]
+          },
+          {
+            '@type': 'WebPage',
+            name: title,
+            url: canonical,
+            description
+          }
+        ]
+      };
     } else if (activeView === 'search') {
       title = 'Search Tutor Accounts in Bangladesh | Find Verified University Tutors | FeLoW WebStaR';
       description =

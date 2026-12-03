@@ -53,8 +53,8 @@ const TutorDashboard = lazy(() =>
 const AdminDashboard = lazy(() =>
   import('./components/dashboards/AdminDashboard').then(m => ({ default: m.AdminDashboard }))
 );
-const PostTuitionModal = lazy(() =>
-  import('./components/tuitions/PostTuitionModal').then(m => ({ default: m.PostTuitionModal }))
+const PostsPage = lazy(() =>
+  import('./components/pages/PostsPage').then(m => ({ default: m.PostsPage }))
 );
 const ApplyProposalModal = lazy(() =>
   import('./components/tuitions/ApplyProposalModal').then(m => ({ default: m.ApplyProposalModal }))
@@ -75,7 +75,6 @@ const MainAppContent: React.FC = () => {
     isAuthReady,
     isAuthenticated,
     selectedTuition,
-    isPostTuitionOpen,
     isApplyModalOpen,
     setIsApplyModalOpen,
     toast
@@ -88,6 +87,7 @@ const MainAppContent: React.FC = () => {
 
   const isPublicFooterVisible =
     isDirectoryView ||
+    activeView === 'posts' ||
     activeView === 'search' ||
     activeView === 'user-manual' ||
     activeView === 'tutor-detail' ||
@@ -110,11 +110,11 @@ const MainAppContent: React.FC = () => {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const prefetch = () => {
+      void import('./components/pages/PostsPage');
       void import('./components/pages/SearchTutorsPage');
       void import('./components/tutors/TutorFullProfilePage');
       void import('./components/dashboards/LearnerDashboard');
       void import('./components/dashboards/TutorDashboard');
-      void import('./components/tuitions/PostTuitionModal');
     };
     const w = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -145,6 +145,7 @@ const MainAppContent: React.FC = () => {
         )}
 
         <Suspense fallback={<ViewFallback />}>
+          {activeView === 'posts' && <PostsPage />}
           {activeView === 'search' && <SearchTutorsPage />}
           {activeView === 'user-manual' && <UserManualPage />}
           {activeView === 'tutor-detail' && <TutorFullProfilePage />}
@@ -176,7 +177,6 @@ const MainAppContent: React.FC = () => {
       {isPublicFooterVisible && <PublicFooter />}
 
       <Suspense fallback={null}>
-        {isPostTuitionOpen && <PostTuitionModal />}
         {isApplyModalOpen && (
           <ApplyProposalModal
             post={selectedTuition}

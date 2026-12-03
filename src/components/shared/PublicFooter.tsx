@@ -65,11 +65,6 @@ export const PublicFooter: React.FC = () => {
   };
 
   const handlePostTuition = () => {
-    if (!isAuthenticated) {
-      setAuthModalMode('login');
-      setIsAuthModalOpen(true);
-      return;
-    }
     openCreateTuitionModal();
   };
 
@@ -231,14 +226,14 @@ export const PublicFooter: React.FC = () => {
                 </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={handlePostTuition}
-                  className="hover:text-[#EB624B] text-[#18181B] inline-flex items-center gap-1 cursor-pointer transition-colors text-left"
+                <a
+                  href="/posts"
+                  onClick={(e) => navigate(e, 'posts', { tab: 'tuitions' })}
+                  className="hover:text-[#EB624B] text-[#18181B] inline-flex items-center gap-1 transition-colors"
                 >
                   <span>{isBn ? 'নতুন টিউশন পোস্ট করুন' : 'Post a Free Tuition Request'}</span>
                   <ArrowUpRight className="w-3 h-3 opacity-60" />
-                </button>
+                </a>
               </li>
               <li>
                 <a

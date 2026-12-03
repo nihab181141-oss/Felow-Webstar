@@ -642,11 +642,6 @@ export const Header: React.FC = () => {
             type="button"
             onClick={() => {
               setOpenDropdown(null);
-              if (!isAuthenticated) {
-                setAuthModalMode('login');
-                setIsAuthModalOpen(true);
-                return;
-              }
               openCreateTuitionModal();
             }}
             className="hidden sm:inline-flex h-10 px-4 bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs sm:text-sm font-bold rounded-full items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98] whitespace-nowrap shrink-0 shadow-xs"

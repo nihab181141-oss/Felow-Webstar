@@ -33,7 +33,7 @@ export const MobileBottomNav: React.FC = () => {
     currentRole,
     isAuthenticated,
     openLoginForPortal,
-    openCreateTuitionModal,
+    setEditingTuition,
     isPostTuitionOpen,
     logoutUser,
     setIsAuthModalOpen,
@@ -57,7 +57,7 @@ export const MobileBottomNav: React.FC = () => {
     activeView === 'tuitions';
 
   const activeDockTab: DockTabId = (() => {
-    if (isPostTuitionOpen) return 'post';
+    if (!isAccountOpen && (activeView === 'posts' || isPostTuitionOpen)) return 'post';
     if (
       isAccountOpen ||
       activeView === 'dashboard' ||
@@ -110,7 +110,11 @@ export const MobileBottomNav: React.FC = () => {
       return;
     }
     if (tab === 'post') {
-      requireAuthOrRun(openCreateTuitionModal);
+      setIsAccountOpen(false);
+      setMobileDetailOpen(false);
+      setEditingTuition(null);
+      setActiveView('posts');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     setIsAccountOpen(prev => !prev);
@@ -139,7 +143,7 @@ export const MobileBottomNav: React.FC = () => {
     },
     {
       id: 'post',
-      label: isBn ? 'পোস্ট' : 'Post',
+      label: isBn ? 'পোস্ট' : 'Posts',
       icon: PlusCircle
     },
     {

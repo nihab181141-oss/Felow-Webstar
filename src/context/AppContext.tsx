@@ -1609,19 +1609,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const openCreateTuitionModal = () => {
-    if (!firebaseUser) {
-      setAuthModalMode('login');
-      setIsAuthModalOpen(true);
-      showToast('Please sign in with Google to post a tuition requirement.', 'info');
-      return;
-    }
     setEditingTuition(null);
-    setIsPostTuitionOpen(true);
+    setIsPostTuitionOpen(false);
+    setMobileDetailOpen(false);
+    setActiveView('posts');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const openEditTuitionModal = (tuition: TuitionPost) => {
     setEditingTuition(tuition);
-    setIsPostTuitionOpen(true);
+    setIsPostTuitionOpen(false);
+    setMobileDetailOpen(false);
+    setActiveView('posts');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
     if (firebaseUser) {
       fetchTuitionPrivateContact(tuition.id).then(priv => {
         if (priv) {
