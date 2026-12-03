@@ -65,8 +65,6 @@ export const TuitionBentoHero: React.FC<TuitionBentoHeroProps> = ({
     setDirectoryTab,
     setActiveView,
     openCreateTuitionModal,
-    setIsAuthModalOpen,
-    setAuthModalMode,
     openLoginForPortal
   } = useApp();
 
@@ -90,11 +88,6 @@ export const TuitionBentoHero: React.FC<TuitionBentoHeroProps> = ({
   };
 
   const handlePostTuition = () => {
-    if (!isAuthenticated) {
-      setAuthModalMode('login');
-      setIsAuthModalOpen(true);
-      return;
-    }
     openCreateTuitionModal();
   };
 
@@ -326,10 +319,26 @@ export const TuitionBentoHero: React.FC<TuitionBentoHeroProps> = ({
 
               <div className="pt-3">
                 <div className="font-display text-sm sm:text-base font-extrabold text-[#18181B] leading-tight">
-                  {isBn ? 'টিউশন পোস্ট করুন' : 'Post a Tuition'}
+                  {currentRole === 'tutor'
+                    ? isBn
+                      ? 'পড়ানোর অফার পোস্ট'
+                      : 'Post Tuition'
+                    : currentRole === 'learner'
+                      ? isBn
+                        ? 'টিউটর প্রয়োজন পোস্ট'
+                        : 'Need for a Tuition'
+                      : isBn
+                        ? 'টিউশন / অফার পোস্ট'
+                        : 'Post Tuition / Need'}
                 </div>
                 <div className="text-[11px] sm:text-xs text-[#52525B] mt-0.5">
-                  {isBn ? 'বিনা খরচে · ২ মিনিটে' : 'Free · Get tutor proposals'}
+                  {currentRole === 'tutor'
+                    ? isBn
+                      ? 'টিউটর অফার প্রকাশ করুন'
+                      : 'Publish your teaching offer'
+                    : isBn
+                      ? 'বিনা খরচে · ২ মিনিটে'
+                      : 'Free · Get tutor proposals'}
                 </div>
               </div>
             </button>

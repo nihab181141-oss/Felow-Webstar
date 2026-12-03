@@ -14,7 +14,12 @@ import {
   Search,
   ShieldCheck,
   Share2,
-  Award
+  Award,
+  Plus,
+  PauseCircle,
+  PlayCircle,
+  Trash2,
+  MapPin
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { TuitionPostCard } from '../shared/TuitionPostCard';
@@ -33,12 +38,17 @@ export const TutorDashboard: React.FC = () => {
   const {
     currentUser,
     myTutorProfile,
+    tutorOfferPosts,
     applications,
     invitations,
     tutorProfileViews,
     tuitionPosts,
     savedTuitionIds,
     verificationQueue,
+    openCreateTuitionModal,
+    openEditTutorOfferModal,
+    updateTutorOfferPostStatus,
+    deleteTutorOfferPost,
     withdrawApplication,
     respondToInvitation,
     setActiveView,
@@ -56,7 +66,8 @@ export const TutorDashboard: React.FC = () => {
   } = useApp();
 
   const isBn = language === 'bn';
-  const [activeTab, setActiveTab] = useState<'applications' | 'invitations' | 'saved' | 'settings'>('applications');
+  const [activeTab, setActiveTab] = useState<'offers' | 'applications' | 'invitations' | 'saved' | 'settings'>('applications');
+  const [confirmDeleteOfferId, setConfirmDeleteOfferId] = useState<string | null>(null);
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [docProgress, setDocProgress] = useState<UploadProgressInfo | null>(null);
   const [docError, setDocError] = useState('');
@@ -76,6 +87,9 @@ export const TutorDashboard: React.FC = () => {
 
   const myApps = applications.filter(
     a => a.tutorId === currentUser.id || a.tutorId === currentUser.tutorProfileId
+  );
+  const myOffers = tutorOfferPosts.filter(
+    o => o.tutorId === currentUser.id || o.tutorId === currentUser.tutorProfileId
   );
   const myInvites = invitations.filter(
     i => i.tutorId === currentUser.id || i.tutorId === currentUser.tutorProfileId
@@ -240,6 +254,14 @@ export const TutorDashboard: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
+                  onClick={openCreateTuitionModal}
+                  className="h-10 px-4 rounded-full bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98] whitespace-nowrap shrink-0 shadow-xs"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isBn ? 'টিউশন পোস্ট (পড়াতে চাই)' : 'Post Tuition'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setIsTutorSearchOpen(true)}
                   className="h-10 px-4 rounded-full bg-[#DCEBFA]/85 hover:bg-[#DCEBFA] border border-[#C6DDF5] text-[#18181B] text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98] whitespace-nowrap shrink-0"
                 >
@@ -251,9 +273,9 @@ export const TutorDashboard: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => viewTutorDetail(myTutorProfile)}
-                      className="h-10 px-4 rounded-full bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98] whitespace-nowrap shrink-0 shadow-xs"
+                      className="h-10 px-4 rounded-full bg-[#FFF6F3] hover:bg-[#FFEBE6] border border-[#F5E4DF] text-[#18181B] text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98] whitespace-nowrap shrink-0"
                     >
-                      <Eye className="w-3.5 h-3.5 shrink-0" />
+                      <Eye className="w-3.5 h-3.5 shrink-0 text-[#EB624B]" />
                       <span>View My Profile</span>
                     </button>
                     <button
@@ -277,8 +299,25 @@ export const TutorDashboard: React.FC = () => {
               </div>
             </div>
 
-            {/* Interactive 3-Card Bento Overview Strip */}
-            <div className="grid grid-cols-3 gap-2.5 sm:gap-3 mt-5">
+            {/* Interactive 4-Card Bento Overview Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 mt-5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('offers')}
+                className={`p-3 sm:p-4 rounded-[20px] border text-left cursor-pointer transition-all duration-150 ${
+                  activeTab === 'offers'
+                    ? 'bg-[#DCEBFA] border-[#4D8AF0]/60 shadow-xs'
+                    : 'bg-[#DCEBFA]/65 border-[#C6DDF5] hover:bg-[#DCEBFA]'
+                }`}
+              >
+                <div className="text-[11px] font-medium text-[#52525B] truncate">
+                  {isBn ? 'Post Tuition অফার' : 'Post Tuition'}
+                </div>
+                <div className="font-display text-lg sm:text-2xl font-extrabold text-[#18181B] font-mono tabular-nums mt-0.5">
+                  {myOffers.length}
+                </div>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setActiveTab('applications')}
@@ -334,6 +373,7 @@ export const TutorDashboard: React.FC = () => {
             <div className="mt-4 inline-flex max-w-full items-center gap-1 p-1 rounded-full bg-[#F6F4F3] border border-[#EAE4E1] overflow-x-auto no-scrollbar">
               {[
                 { id: 'applications', label: isBn ? `আমার আবেদন (${myApps.length})` : `My Applications (${myApps.length})` },
+                { id: 'offers', label: isBn ? `Post Tuition (${myOffers.length})` : `Post Tuition (${myOffers.length})` },
                 { id: 'invitations', label: isBn ? `আমন্ত্রণ (${myInvites.length})` : `Invitations (${myInvites.length})` },
                 { id: 'saved', label: isBn ? `সেভড ও ভেরিফিকেশন (${savedTuitions.length})` : `Saved & Verification (${savedTuitions.length})` },
                 { id: 'settings', label: isBn ? 'অ্যাকাউন্ট সেটিংস' : 'Account Settings' }
@@ -364,6 +404,165 @@ export const TutorDashboard: React.FC = () => {
           language={language}
           onViewInquiries={() => setActiveTab('invitations')}
         />
+
+        {activeTab === 'offers' && (
+          <div className="space-y-4">
+            <div className="ivory-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base sm:text-lg font-extrabold text-[#18181B]">
+                  {isBn ? 'আপনার Post Tuition অফারসমূহ' : 'Your Post Tuition Offers'}
+                </h2>
+                <p className="text-xs text-[#6B6B6B] mt-0.5">
+                  {isBn
+                    ? 'আপনি যে বিষয়, শ্রেণি ও এলাকায় পড়াতে চান তা প্রকাশ করুন—শিক্ষার্থী ও অভিভাবকরা সরাসরি যোগাযোগ করবে।'
+                    : 'Share the subjects, classes, and areas you teach so students and guardians can invite you directly.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openCreateTuitionModal}
+                className="h-10 px-5 rounded-full bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>{isBn ? 'নতুন Post Tuition তৈরি করুন' : 'Create New Post Tuition Offer'}</span>
+              </button>
+            </div>
+
+            {myOffers.length === 0 ? (
+              <div className="ivory-card p-8 sm:p-10 text-center space-y-3">
+                <div className="font-display text-lg font-extrabold text-[#18181B]">
+                  {isBn ? 'এখনো কোনো Post Tuition অফার নেই' : 'No Post Tuition offers published yet'}
+                </div>
+                <p className="text-sm text-[#6B6B6B] max-w-md mx-auto">
+                  {isBn
+                    ? 'আপনি কী পড়াতে চান তা জানিয়ে প্রথম Post Tuition প্রকাশ করুন যাতে অভিভাবকরা আপনাকে খুঁজে পান।'
+                    : 'Publish your first Post Tuition teaching offer showing your subjects, preferred areas, and monthly fee.'}
+                </p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={openCreateTuitionModal}
+                    className="h-10 px-6 bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs sm:text-sm font-bold rounded-full cursor-pointer transition-colors"
+                  >
+                    {isBn ? 'Post Tuition প্রকাশ করুন' : 'Create Post Tuition Offer'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              myOffers.map(offer => {
+                const isOpen = offer.status === 'open';
+                const confirmingDelete = confirmDeleteOfferId === offer.id;
+                return (
+                  <div key={offer.id} className="ivory-card p-4 sm:p-5 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full font-bold uppercase ${
+                              isOpen
+                                ? 'bg-[#E8F8EE] text-[#15803D] border border-[#C6EBD5]'
+                                : 'bg-[#FFF4D6] text-[#92400E] border border-[#F8E4AE]'
+                            }`}
+                          >
+                            {offer.status}
+                          </span>
+                          <span className="font-mono font-bold text-[#18181B] tabular-nums">
+                            ৳{offer.expectedSalaryMin.toLocaleString()}–{offer.expectedSalaryMax.toLocaleString()}/mo
+                          </span>
+                          <span className="text-[#6B6B6B]">· {offer.availability}</span>
+                          <span className="text-[#858585]">· {offer.postedDate}</span>
+                        </div>
+                        <h3 className="font-display text-sm sm:text-base font-extrabold text-[#18181B] leading-snug break-words">
+                          {offer.title}
+                        </h3>
+                        {offer.headline && (
+                          <p className="text-xs text-[#52525B] break-words">{offer.headline}</p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditTutorOfferModal(offer)}
+                          className="h-9 px-3.5 rounded-full bg-[#F6F4F3] hover:bg-[#EAE4E1] text-[#18181B] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>{isBn ? 'এডিট' : 'Edit'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateTutorOfferPostStatus(offer.id, isOpen ? 'paused' : 'open')
+                          }
+                          className="h-9 px-3.5 rounded-full bg-[#EFEAFF] hover:bg-[#E1D8FF] text-[#18181B] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          {isOpen ? (
+                            <>
+                              <PauseCircle className="w-3.5 h-3.5" />
+                              <span>{isBn ? 'বিরতি' : 'Pause'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <PlayCircle className="w-3.5 h-3.5 text-[#15803D]" />
+                              <span>{isBn ? 'চালু করুন' : 'Reopen'}</span>
+                            </>
+                          )}
+                        </button>
+                        {confirmingDelete ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await deleteTutorOfferPost(offer.id);
+                                setConfirmDeleteOfferId(null);
+                              }}
+                              className="h-9 px-3 rounded-full bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                            >
+                              {isBn ? 'নিশ্চিত' : 'Confirm'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteOfferId(null)}
+                              className="h-9 px-3 rounded-full bg-[#F6F4F3] text-[#18181B] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                            >
+                              {isBn ? 'বাতিল' : 'Cancel'}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteOfferId(offer.id)}
+                            className="h-9 px-3.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{isBn ? 'মুছুন' : 'Delete'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#52525B] pt-2 border-t border-[#EFEAE7]">
+                      <span>
+                        <strong className="text-[#18181B]">Subjects:</strong> {offer.subjects.join(', ')}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        <strong className="text-[#18181B]">Classes:</strong> {offer.classes.join(', ')}
+                      </span>
+                      <span>·</span>
+                      <span className="inline-flex items-center gap-1">
+                        <MapPin className="w-3 h-3 text-[#EB624B]" />
+                        {offer.preferredAreas.slice(0, 3).join(', ') || offer.district}, {offer.district}
+                      </span>
+                      <span>·</span>
+                      <span className="tabular-nums">{offer.daysPerWeek}d/wk</span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
 
         {activeTab === 'applications' && (
           <>

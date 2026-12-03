@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowRightLeft,
   Bookmark,
   CheckCircle2,
   ChevronRight,
   Edit3,
+  Loader2,
   MapPin,
   MessageCircle,
   Send,
@@ -39,8 +41,10 @@ export const TuitionFullDetailPage: React.FC = () => {
     getTuitionPrivateContact,
     openEditTuitionModal,
     deleteTuitionPost,
+    transferTuitionPostToTutorOffer,
     setIsApplyModalOpen,
     currentUser,
+    currentRole,
     isAuthenticated,
     setIsAuthModalOpen,
     setAuthModalMode,
@@ -52,6 +56,7 @@ export const TuitionFullDetailPage: React.FC = () => {
 
   const [guardianPrivateWa, setGuardianPrivateWa] = useState('');
   const [isShareOpen, setIsShareOpen] = useState(false);
+  const [isTransferring, setIsTransferring] = useState(false);
   const canViewGuardianWa = post ? canViewLearnerWhatsApp(post.learnerId) : false;
 
   useEffect(() => {
@@ -202,16 +207,40 @@ export const TuitionFullDetailPage: React.FC = () => {
               </div>
             </div>
 
-            {isOwn && (
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => openEditTuitionModal(post)}
-                  className="h-9 px-4 rounded-full bg-[#FFF3EF] hover:bg-[#FFE6DD] text-xs font-semibold text-[#252525] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  <span>Edit</span>
-                </button>
+            {(isOwn || currentRole === 'admin') && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {currentRole === 'admin' && (
+                  <button
+                    type="button"
+                    disabled={isTransferring}
+                    onClick={async () => {
+                      setIsTransferring(true);
+                      try {
+                        await transferTuitionPostToTutorOffer(post);
+                      } finally {
+                        setIsTransferring(false);
+                      }
+                    }}
+                    className="h-9 px-4 rounded-full bg-[#EFEAFF] hover:bg-[#E1D8FF] border border-[#D4C7FF] text-xs font-bold text-[#18181B] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {isTransferring ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{isTransferring ? 'Transferring...' : 'Transfer to Post Tuition'}</span>
+                  </button>
+                )}
+                {isOwn && (
+                  <button
+                    type="button"
+                    onClick={() => openEditTuitionModal(post)}
+                    className="h-9 px-4 rounded-full bg-[#FFF3EF] hover:bg-[#FFE6DD] text-xs font-semibold text-[#252525] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Edit</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {

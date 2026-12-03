@@ -143,7 +143,19 @@ export const PublicFooter: React.FC = () => {
                 className="h-10 px-4 rounded-full bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{isBn ? 'টিউশন পোস্ট করুন' : 'Post Tuition Free'}</span>
+                <span>
+                  {currentRole === 'tutor'
+                    ? isBn
+                      ? 'টিউশন পোস্ট করুন'
+                      : 'Post Tuition'
+                    : currentRole === 'learner'
+                      ? isBn
+                        ? 'টিউটর প্রয়োজন পোস্ট'
+                        : 'Need for a Tuition'
+                      : isBn
+                        ? 'ফ্রি পোস্ট করুন'
+                        : 'Post Free Now'}
+                </span>
               </button>
 
               <button
@@ -231,7 +243,15 @@ export const PublicFooter: React.FC = () => {
                   onClick={(e) => navigate(e, 'posts', { tab: 'tuitions' })}
                   className="hover:text-[#EB624B] text-[#18181B] inline-flex items-center gap-1 transition-colors"
                 >
-                  <span>{isBn ? 'নতুন টিউশন পোস্ট করুন' : 'Post a Free Tuition Request'}</span>
+                  <span>
+                    {currentRole === 'tutor'
+                      ? isBn
+                        ? 'পড়ানোর অফার পোস্ট করুন'
+                        : 'Post Tuition (Tutor Offer)'
+                      : isBn
+                        ? 'টিউটর প্রয়োজন পোস্ট করুন'
+                        : 'Need for a Tuition'}
+                  </span>
                   <ArrowUpRight className="w-3 h-3 opacity-60" />
                 </a>
               </li>

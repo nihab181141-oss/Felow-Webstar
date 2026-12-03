@@ -198,7 +198,7 @@ export const LearnerDashboard: React.FC = () => {
                   className="h-10 px-5 rounded-full bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98] whitespace-nowrap shrink-0 shadow-xs"
                 >
                   <PlusCircle className="w-4 h-4 shrink-0" />
-                  <span>{isBn ? 'টিউশন পোস্ট' : 'Post Tuition'}</span>
+                  <span>{isBn ? 'টিউটর প্রয়োজন' : 'Need for a Tuition'}</span>
                 </button>
               </div>
             </div>
@@ -299,7 +299,7 @@ export const LearnerDashboard: React.FC = () => {
                     onClick={openCreateTuitionModal}
                     className="h-10 px-6 bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs sm:text-sm font-bold rounded-full cursor-pointer transition-colors"
                   >
-                    Post Tuition Need
+                    {isBn ? 'টিউটর প্রয়োজন পোস্ট করুন' : 'Need for a Tuition'}
                   </button>
                 </div>
               </div>

@@ -192,6 +192,41 @@ export interface TuitionPost {
   isFeatured?: boolean;
 }
 
+export type TutorOfferPostStatus = 'open' | 'paused' | 'closed';
+
+export interface TutorOfferPost {
+  id: string;
+  title: string;
+  tutorId: string;
+  tutorName: string;
+  tutorAvatar?: string;
+  tutorUniversity?: string;
+  tutorDepartment?: string;
+  headline?: string;
+  subjects: string[];
+  classes: string[];
+  mediums: CurriculumMedium[];
+  tuitionTypes: TuitionType[];
+  division?: string;
+  district: string;
+  upazila?: string;
+  preferredAreas: string[];
+  daysPerWeek: number;
+  preferredTime?: string;
+  expectedSalaryMin: number;
+  expectedSalaryMax: number;
+  isNegotiable: boolean;
+  preferredStudentGender?: 'Any' | 'Male' | 'Female';
+  availability: 'Available Now' | 'Busy' | 'Available from Next Month';
+  experienceSummary?: string;
+  teachingMethod?: string;
+  status: TutorOfferPostStatus;
+  isFeatured?: boolean;
+  postedDate: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export type ApplicationStatus =
   | 'pending'
   | 'shortlisted'

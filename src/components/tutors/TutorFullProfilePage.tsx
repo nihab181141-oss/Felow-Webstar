@@ -55,6 +55,7 @@ export const TutorFullProfilePage: React.FC = () => {
     getTutorContactInfo,
     sendInvitation,
     tuitionPosts,
+    tutorOfferPosts,
     currentUser,
     currentRole,
     openAdminUserProfile,
@@ -705,6 +706,62 @@ export const TutorFullProfilePage: React.FC = () => {
                 )}
               </div>
             </section>
+
+            {/* Tutor's Active Post Tuition Teaching Offers */}
+            {(() => {
+              const tutorOffers = tutorOfferPosts.filter(
+                o => o.status === 'open' && (o.tutorId === tutor.id || o.tutorId === tutor.uid)
+              );
+              if (tutorOffers.length === 0) return null;
+              return (
+                <section className="ivory-card p-6 sm:p-7 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-lg font-extrabold text-[#18181B] flex items-center gap-2">
+                      <BookOpen className="w-5 h-5 text-[#EB624B] shrink-0" />
+                      <span>
+                        {isBn
+                          ? `পড়ানোর অফারসমূহ (Post Tuition · ${tutorOffers.length})`
+                          : `Active Teaching Offers (Post Tuition · ${tutorOffers.length})`}
+                      </span>
+                    </h2>
+                  </div>
+
+                  <div className="space-y-3">
+                    {tutorOffers.map(offer => (
+                      <div
+                        key={offer.id}
+                        className="p-4 rounded-2xl bg-[#FFF6F3]/75 border border-[#F5E4DF] space-y-2 text-xs sm:text-sm"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="font-display font-bold text-[#18181B]">{offer.title}</h3>
+                          <span className="font-mono font-bold text-[#C94A35] tabular-nums">
+                            ৳{offer.expectedSalaryMin.toLocaleString()}–{offer.expectedSalaryMax.toLocaleString()}/mo
+                          </span>
+                        </div>
+                        {offer.headline && (
+                          <p className="text-xs text-[#52525B]">{offer.headline}</p>
+                        )}
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-[#52525B]">
+                          <span>
+                            <strong className="text-[#18181B]">Subjects:</strong> {offer.subjects.join(', ')}
+                          </span>
+                          <span>·</span>
+                          <span>
+                            <strong className="text-[#18181B]">Classes:</strong> {offer.classes.join(', ')}
+                          </span>
+                          <span>·</span>
+                          <span>
+                            {offer.preferredAreas.slice(0, 3).join(', ') || offer.district}, {offer.district}
+                          </span>
+                          <span>·</span>
+                          <span>{offer.daysPerWeek}d/wk</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              );
+            })()}
 
             {/* Interactive Student & Guardian Reviews & Star Ratings */}
             <TutorReviewsSection tutor={tutor} />

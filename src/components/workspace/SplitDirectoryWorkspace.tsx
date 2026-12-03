@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useEffect, useRef, memo, useCallback } from 'react';
 import {
   ArrowUpRight,
+  ArrowRightLeft,
   BadgeCheck,
   BookOpen,
   Bookmark,
@@ -10,6 +11,7 @@ import {
   ExternalLink,
   GraduationCap,
   History,
+  Loader2,
   MapPin,
   MessageCircle,
   Search,
@@ -33,9 +35,11 @@ import {
   TutorProfile,
   TutorPrivateContact,
   TuitionPost,
+  TutorOfferPost,
   isTutorVerified,
   DEFAULT_PLACEHOLDER_AVATAR
 } from '../../types';
+import { fetchTutorProfileById } from '../../services/firebase';
 import {
   buildWhatsAppUrl,
   launchWhatsAppUrl,
@@ -450,6 +454,7 @@ export const SplitDirectoryWorkspace: React.FC = () => {
   const {
     tutors,
     tuitionPosts,
+    tutorOfferPosts,
     applications,
     activeView,
     setActiveView,
@@ -481,6 +486,7 @@ export const SplitDirectoryWorkspace: React.FC = () => {
     setIsApplyModalOpen,
     openEditTuitionModal,
     deleteTuitionPost,
+    transferTuitionPostToTutorOffer,
     openCreateTuitionModal,
     currentUser,
     currentRole,
@@ -502,6 +508,7 @@ export const SplitDirectoryWorkspace: React.FC = () => {
   const [customMinRate, setCustomMinRate] = useState('');
   const [customMaxRate, setCustomMaxRate] = useState('');
   const [verifiedOnlyFilter, setVerifiedOnlyFilter] = useState(false);
+  const [showAllOffers, setShowAllOffers] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [recentSearches, setRecentSearches] = useState<RecentSearchEntry[]>(() =>
     loadRecentSearches()
@@ -511,6 +518,7 @@ export const SplitDirectoryWorkspace: React.FC = () => {
   const [inspectorTab, setInspectorTab] = useState<'about' | 'reviews'>('about');
   const [privateContact, setPrivateContact] = useState<TutorPrivateContact | null>(null);
   const [activeTuitionPrivateWa, setActiveTuitionPrivateWa] = useState('');
+  const [transferringTuitionId, setTransferringTuitionId] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(10);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const directorySectionRef = useRef<HTMLDivElement | null>(null);
@@ -562,6 +570,40 @@ export const SplitDirectoryWorkspace: React.FC = () => {
     if (!q) return matched;
     return [...matched].sort((a, b) => scoreTutorSearchMatch(b, q) - scoreTutorSearchMatch(a, q));
   }, [tutors, districtFilter, subjectFilter, verifiedOnlyFilter, resolvedRateBounds, q]);
+
+  const filteredTutorOffers = useMemo<TutorOfferPost[]>(() => {
+    return tutorOfferPosts.filter(offer => {
+      if (offer.status !== 'open') return false;
+      if (districtFilter !== 'All' && offer.district !== districtFilter) return false;
+      if (subjectFilter !== 'All' && !offer.subjects.includes(subjectFilter)) return false;
+      if (resolvedRateBounds) {
+        const oMin = offer.expectedSalaryMin || 0;
+        const oMax = offer.expectedSalaryMax || oMin || 0;
+        if (oMax < resolvedRateBounds.min || oMin > resolvedRateBounds.max) return false;
+      }
+      if (q) {
+        const hay = [
+          offer.title,
+          offer.tutorName,
+          offer.tutorUniversity,
+          offer.tutorDepartment,
+          offer.headline,
+          offer.district,
+          offer.upazila,
+          offer.experienceSummary,
+          offer.teachingMethod,
+          ...offer.subjects,
+          ...offer.classes,
+          ...offer.preferredAreas
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!q.split(/\s+/).every(tok => hay.includes(tok))) return false;
+      }
+      return true;
+    });
+  }, [tutorOfferPosts, districtFilter, subjectFilter, resolvedRateBounds, q]);
 
   const filteredTuitions = useMemo(() => {
     return tuitionPosts.filter(post => {
@@ -1554,7 +1596,7 @@ export const SplitDirectoryWorkspace: React.FC = () => {
 
           {/* Detailed Feed Stream */}
           {directoryTab === 'tutors' ? (
-            isMarketplaceLoading && tutors.length === 0 ? (
+            isMarketplaceLoading && tutors.length === 0 && tutorOfferPosts.length === 0 ? (
               <div className="ivory-card p-8 text-center space-y-2">
                 <div className="text-base font-bold text-[#252525]">
                   {language === 'bn' ? 'টিউটর লোড হচ্ছে...' : 'Loading verified tutors...'}
@@ -1565,62 +1607,228 @@ export const SplitDirectoryWorkspace: React.FC = () => {
                     : <>Fetching live tutor profiles from <BrandWordmark />.</>}
                 </p>
               </div>
-            ) : filteredTutors.length === 0 ? (
-              <div className="ivory-card p-8 text-center space-y-3">
-                <div className="text-base font-bold text-[#252525]">
-                  {hasFilters
-                    ? language === 'bn'
-                      ? 'কোনো টিউটর পাওয়া যায়নি'
-                      : 'No matching tutors'
-                    : language === 'bn'
-                      ? 'এখনো কোনো পাবলিশড টিউটর নেই'
-                      : 'No published tutors yet'}
-                </div>
-                <p className="text-xs sm:text-sm text-[#858585]">
-                  {hasFilters
-                    ? language === 'bn'
-                      ? 'অন্য বিষয় বা জেলা দিয়ে খুঁজুন অথবা ফিল্টার রিসেট করুন।'
-                      : 'Try another subject, district, or clear your search.'
-                    : language === 'bn'
-                      ? 'বাংলাদেশের বিশ্ববিদ্যালয় টিউটররা প্রোফাইল পাবলিশ করলে এখানে দেখা যাবে।'
-                      : 'Verified university tutors who publish their profile will appear here.'}
-                </p>
-                {hasFilters ? (
-                  <button
-                    type="button"
-                    onClick={resetAllFilters}
-                    className="h-10 px-6 rounded-full bg-[#18181B] hover:bg-[#27272A] text-white text-xs sm:text-sm font-bold cursor-pointer"
-                  >
-                    {language === 'bn' ? 'সব টিউটর দেখুন' : 'Show All Tutors'}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void openLoginForPortal('tutor', 'register');
-                    }}
-                    className="h-10 px-6 rounded-full bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs sm:text-sm font-bold cursor-pointer"
-                  >
-                    {language === 'bn' ? 'টিউটর পেজ খুলুন' : 'Create Tutor Page'}
-                  </button>
-                )}
-              </div>
             ) : (
-              <div className="space-y-4">
-                {visibleTutors.map((tutor, idx) => (
-                  <TutorCardItem
-                    key={tutor.id}
-                    tutor={tutor}
-                    index={idx}
-                    isSelected={activeTutor?.id === tutor.id}
-                    isSaved={savedTutorIds.includes(tutor.id)}
-                    openingWa={openingWaId === tutor.id}
-                    onPreview={handlePreviewTutor}
-                    onOpenFullProfile={handleOpenFullTutorProfile}
-                    onToggleSave={toggleSaveTutor}
-                    onWhatsApp={openTutorWhatsApp}
-                  />
-                ))}
+              <div className="space-y-5">
+                {filteredTutorOffers.length > 0 && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2 px-0.5">
+                      <div>
+                        <h3 className="font-display text-sm sm:text-base font-extrabold text-[#18181B] flex items-center gap-1.5">
+                          <GraduationCap className="w-4 h-4 text-[#EB624B] shrink-0" />
+                          <span>
+                            {language === 'bn'
+                              ? `টিউটরদের পড়ানোর অফার (Post Tuition · ${filteredTutorOffers.length})`
+                              : `Tutor Teaching Offers (Post Tuition · ${filteredTutorOffers.length})`}
+                          </span>
+                        </h3>
+                        <p className="text-[11px] text-[#6B6B6B]">
+                          {language === 'bn'
+                            ? 'টিউটররা যেসব শ্রেণি, বিষয় ও এলাকায় পড়াতে চান'
+                            : 'Active teaching offers posted directly by registered tutors'}
+                        </p>
+                      </div>
+                      {filteredTutorOffers.length > 4 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllOffers(prev => !prev)}
+                          className="text-xs font-bold text-[#C94A35] hover:underline cursor-pointer whitespace-nowrap"
+                        >
+                          {showAllOffers
+                            ? language === 'bn'
+                              ? 'কম দেখুন'
+                              : 'Show fewer'
+                            : language === 'bn'
+                              ? `সব ${filteredTutorOffers.length}টি দেখুন`
+                              : `Show all (${filteredTutorOffers.length})`}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="space-y-3">
+                      {(showAllOffers ? filteredTutorOffers : filteredTutorOffers.slice(0, 4)).map(offer => {
+                        const matchedTutor = tutors.find(
+                          t => t.id === offer.tutorId || t.uid === offer.tutorId
+                        );
+                        const offerVerified = matchedTutor ? isTutorVerified(matchedTutor) : false;
+
+                        const openOfferTutor = async (previewOnly: boolean) => {
+                          if (matchedTutor) {
+                            if (previewOnly && typeof window !== 'undefined' && window.innerWidth >= 1280) {
+                              handlePreviewTutor(matchedTutor);
+                            } else {
+                              handleOpenFullTutorProfile(matchedTutor);
+                            }
+                            return;
+                          }
+                          const fetched = await fetchTutorProfileById(offer.tutorId);
+                          if (fetched) {
+                            handleOpenFullTutorProfile(fetched);
+                          } else {
+                            showToast(
+                              language === 'bn'
+                                ? 'টিউটর প্রোফাইল পাওয়া যায়নি।'
+                                : 'Tutor profile is not available right now.',
+                              'info'
+                            );
+                          }
+                        };
+
+                        return (
+                          <article
+                            key={offer.id}
+                            onClick={() => void openOfferTutor(true)}
+                            className="ivory-card ivory-card-hover p-4 space-y-2.5 bg-gradient-to-br from-white via-white to-[#FFF6F3]/60 cursor-pointer"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <img
+                                  src={
+                                    offer.tutorAvatar ||
+                                    matchedTutor?.profilePhotoURL ||
+                                    matchedTutor?.avatar ||
+                                    DEFAULT_PLACEHOLDER_AVATAR
+                                  }
+                                  alt={offer.tutorName}
+                                  referrerPolicy="no-referrer"
+                                  className="w-11 h-11 rounded-full object-cover object-top border border-[#F1E1DC] shrink-0 bg-[#FFF3EF]"
+                                />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-display text-sm font-extrabold text-[#18181B] truncate">
+                                      {offer.tutorName}
+                                    </span>
+                                    {offerVerified && (
+                                      <BadgeCheck
+                                        className="w-4 h-4 text-[#D97706] fill-[#FDE68A] shrink-0"
+                                        aria-label="Verified Tutor"
+                                      />
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-[#6B6B6B] truncate">
+                                    {[offer.tutorUniversity, offer.tutorDepartment, offer.district]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <span className="px-2.5 py-0.5 rounded-full bg-[#E8F8EE] border border-[#C6EBD5] text-[#15803D] text-[10px] font-bold whitespace-nowrap shrink-0">
+                                {offer.availability}
+                              </span>
+                            </div>
+
+                            <div className="space-y-1">
+                              <h4 className="font-display text-sm sm:text-base font-extrabold text-[#18181B] leading-snug break-words">
+                                {offer.title}
+                              </h4>
+                              {offer.headline && (
+                                <p className="text-xs text-[#52525B] line-clamp-2 break-words">
+                                  {offer.headline}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                              <div className="rounded-xl bg-[#EFEAFF]/70 border border-[#E1D8FF] px-3 py-2 text-[#18181B] truncate">
+                                <span className="font-bold">Subjects: </span>
+                                <span className="text-[#52525B]">{offer.subjects.slice(0, 3).join(', ')}</span>
+                              </div>
+                              <div className="rounded-xl bg-[#DCEBFA]/70 border border-[#C6DDF5] px-3 py-2 text-[#18181B] truncate">
+                                <span className="font-bold">Classes: </span>
+                                <span className="text-[#52525B]">{offer.classes.slice(0, 2).join(', ')}</span>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[#52525B]">
+                                <span className="font-mono font-bold text-[#18181B] tabular-nums">
+                                  ৳{offer.expectedSalaryMin.toLocaleString()}–{offer.expectedSalaryMax.toLocaleString()}/mo
+                                </span>
+                                <span>· {offer.daysPerWeek}d/wk</span>
+                                <span>
+                                  · {offer.preferredAreas.slice(0, 2).join(', ') || offer.district}
+                                </span>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void openOfferTutor(false);
+                                }}
+                                className="h-8 px-3.5 rounded-full bg-[#18181B] hover:bg-[#27272A] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              >
+                                <span>{language === 'bn' ? 'টিউটর প্রোফাইল' : 'View Tutor'}</span>
+                                <ArrowUpRight className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {filteredTutors.length === 0 ? (
+                  filteredTutorOffers.length === 0 ? (
+                    <div className="ivory-card p-8 text-center space-y-3">
+                      <div className="text-base font-bold text-[#252525]">
+                        {hasFilters
+                          ? language === 'bn'
+                            ? 'কোনো টিউটর পাওয়া যায়নি'
+                            : 'No matching tutors'
+                          : language === 'bn'
+                            ? 'এখনো কোনো পাবলিশড টিউটর নেই'
+                            : 'No published tutors yet'}
+                      </div>
+                      <p className="text-xs sm:text-sm text-[#858585]">
+                        {hasFilters
+                          ? language === 'bn'
+                            ? 'অন্য বিষয় বা জেলা দিয়ে খুঁজুন অথবা ফিল্টার রিসেট করুন।'
+                            : 'Try another subject, district, or clear your search.'
+                          : language === 'bn'
+                            ? 'বাংলাদেশের বিশ্ববিদ্যালয় টিউটররা প্রোফাইল পাবলিশ করলে এখানে দেখা যাবে।'
+                            : 'Verified university tutors who publish their profile will appear here.'}
+                      </p>
+                      {hasFilters ? (
+                        <button
+                          type="button"
+                          onClick={resetAllFilters}
+                          className="h-10 px-6 rounded-full bg-[#18181B] hover:bg-[#27272A] text-white text-xs sm:text-sm font-bold cursor-pointer"
+                        >
+                          {language === 'bn' ? 'সব টিউটর দেখুন' : 'Show All Tutors'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void openLoginForPortal('tutor', 'register');
+                          }}
+                          className="h-10 px-6 rounded-full bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs sm:text-sm font-bold cursor-pointer"
+                        >
+                          {language === 'bn' ? 'টিউটর পেজ খুলুন' : 'Create Tutor Page'}
+                        </button>
+                      )}
+                    </div>
+                  ) : null
+                ) : (
+                  <div className="space-y-4">
+                    {visibleTutors.map((tutor, idx) => (
+                      <TutorCardItem
+                        key={tutor.id}
+                        tutor={tutor}
+                        index={idx}
+                        isSelected={activeTutor?.id === tutor.id}
+                        isSaved={savedTutorIds.includes(tutor.id)}
+                        openingWa={openingWaId === tutor.id}
+                        onPreview={handlePreviewTutor}
+                        onOpenFullProfile={handleOpenFullTutorProfile}
+                        onToggleSave={toggleSaveTutor}
+                        onWhatsApp={openTutorWhatsApp}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             )
           ) : isMarketplaceLoading && tuitionPosts.length === 0 ? (
@@ -1648,11 +1856,15 @@ export const SplitDirectoryWorkspace: React.FC = () => {
               <p className="text-xs sm:text-sm text-[#858585]">
                 {hasFilters
                   ? language === 'bn'
-                    ? 'ফিল্টার রিসেট করুন অথবা নতুন টিউশন পোস্ট করুন।'
-                    : 'Try clearing filters or post a new tuition request.'
-                  : language === 'bn'
-                    ? 'প্রথম স্টুডেন্ট বা অভিভাবক হিসেবে আপনার টিউশন প্রয়োজন পোস্ট করুন।'
-                    : 'Post your tuition requirement so qualified tutors can apply directly.'}
+                    ? 'ফিল্টার রিসেট করুন অথবা নতুন পোস্ট করুন।'
+                    : 'Try clearing filters or publish a new post.'
+                  : currentRole === 'tutor'
+                    ? language === 'bn'
+                      ? 'আপনার পড়ানোর বিষয়ের ওপর Post Tuition অফার প্রকাশ করুন যাতে অভিভাবকরা আপনাকে আমন্ত্রণ জানাতে পারেন।'
+                      : 'Publish your Post Tuition teaching offer so parents and students can invite you directly.'
+                    : language === 'bn'
+                      ? 'প্রথম স্টুডেন্ট বা অভিভাবক হিসেবে আপনার টিউশন প্রয়োজন পোস্ট করুন।'
+                      : 'Post your tuition requirement so qualified tutors can apply directly.'}
               </p>
               {hasFilters ? (
                 <button
@@ -1666,16 +1878,17 @@ export const SplitDirectoryWorkspace: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    if (!isAuthenticated) {
-                      setAuthModalMode('login');
-                      setIsAuthModalOpen(true);
-                      return;
-                    }
                     openCreateTuitionModal();
                   }}
                   className="h-10 px-6 rounded-full bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs sm:text-sm font-bold cursor-pointer"
                 >
-                  {language === 'bn' ? 'টিউশন পোস্ট করুন' : 'Post Tuition Need'}
+                  {currentRole === 'tutor'
+                    ? language === 'bn'
+                      ? 'Post Tuition প্রকাশ করুন'
+                      : 'Post Tuition'
+                    : language === 'bn'
+                      ? 'টিউটর প্রয়োজন (পোস্ট)'
+                      : 'Need for a Tuition'}
                 </button>
               )}
             </div>
@@ -2106,16 +2319,46 @@ export const SplitDirectoryWorkspace: React.FC = () => {
                     <Bookmark className={`w-4 h-4 ${activeTuitionSaved ? 'fill-[#F47C68]' : ''}`} />
                   </button>
 
-                  {activeTuitionOwn && (
+                  {currentRole === 'admin' && (
+                    <button
+                      type="button"
+                      disabled={transferringTuitionId === activeTuition.id}
+                      onClick={async () => {
+                        setTransferringTuitionId(activeTuition.id);
+                        try {
+                          await transferTuitionPostToTutorOffer(activeTuition);
+                        } finally {
+                          setTransferringTuitionId(null);
+                        }
+                      }}
+                      title="Transfer misplaced post to Tutor Post Tuition"
+                      className="h-9 px-3 rounded-full bg-[#EFEAFF] hover:bg-[#E1D8FF] border border-[#D4C7FF] text-[#18181B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                    >
+                      {transferringTuitionId === activeTuition.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>
+                        {transferringTuitionId === activeTuition.id
+                          ? 'Moving...'
+                          : 'Move to Post Tuition'}
+                      </span>
+                    </button>
+                  )}
+
+                  {(activeTuitionOwn || currentRole === 'admin') && (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => openEditTuitionModal(activeTuition)}
-                        className="w-9 h-9 rounded-full bg-[#FFF3EF] hover:bg-[#FFE6DD] text-[#252525] flex items-center justify-center cursor-pointer"
-                        title="Edit post"
-                      >
-                        <Edit3 className="w-4 h-4" />
-                      </button>
+                      {activeTuitionOwn && (
+                        <button
+                          type="button"
+                          onClick={() => openEditTuitionModal(activeTuition)}
+                          className="w-9 h-9 rounded-full bg-[#FFF3EF] hover:bg-[#FFE6DD] text-[#252525] flex items-center justify-center cursor-pointer"
+                          title="Edit post"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => deleteTuitionPost(activeTuition.id)}
@@ -2366,21 +2609,18 @@ export const SplitDirectoryWorkspace: React.FC = () => {
             <div className="ivory-card p-10 text-center space-y-3">
               <div className="text-base font-bold text-[#18181B]">No tuition post selected</div>
               <p className="text-sm text-[#6B6B6B]">
-                Post your tuition requirement so qualified tutors can apply directly.
+                {currentRole === 'tutor'
+                  ? 'Publish a Post Tuition teaching offer so students and guardians can invite you directly.'
+                  : 'Post your tuition requirement so qualified tutors can apply directly.'}
               </p>
               <button
                 type="button"
                 onClick={() => {
-                  if (!isAuthenticated) {
-                    setAuthModalMode('login');
-                    setIsAuthModalOpen(true);
-                    return;
-                  }
                   openCreateTuitionModal();
                 }}
                 className="h-10 px-5 rounded-full bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs font-bold cursor-pointer"
               >
-                Post Tuition Need
+                {currentRole === 'tutor' ? 'Post Tuition' : 'Need for a Tuition'}
               </button>
             </div>
           )}

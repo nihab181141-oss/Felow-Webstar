@@ -70,8 +70,6 @@ export const HomeBentoHero: React.FC<HomeBentoHeroProps> = ({
     setDirectoryTab,
     setActiveView,
     openCreateTuitionModal,
-    setIsAuthModalOpen,
-    setAuthModalMode,
     setIsTutorSearchOpen,
     openLoginForPortal
   } = useApp();
@@ -136,11 +134,6 @@ export const HomeBentoHero: React.FC<HomeBentoHeroProps> = ({
   };
 
   const handlePostTuition = () => {
-    if (!isAuthenticated) {
-      setAuthModalMode('login');
-      setIsAuthModalOpen(true);
-      return;
-    }
     openCreateTuitionModal();
   };
 
@@ -484,10 +477,26 @@ export const HomeBentoHero: React.FC<HomeBentoHeroProps> = ({
 
               <div className="pt-3">
                 <div className="font-display text-sm sm:text-base font-extrabold text-[#18181B] leading-tight">
-                  {isBn ? 'টিউশন পোস্ট' : 'Post Tuition'}
+                  {currentRole === 'tutor'
+                    ? isBn
+                      ? 'টিউশন পোস্ট করুন'
+                      : 'Post Tuition'
+                    : currentRole === 'learner'
+                      ? isBn
+                        ? 'টিউটর প্রয়োজন (পোস্ট)'
+                        : 'Need for a Tuition'
+                      : isBn
+                        ? 'পোস্ট করুন'
+                        : 'Post Tuition / Need'}
                 </div>
                 <div className="text-[11px] sm:text-xs text-[#52525B] mt-0.5">
-                  {isBn ? 'বিনা খরচে · ২ মিনিটে' : 'Free · Reach tutors fast'}
+                  {currentRole === 'tutor'
+                    ? isBn
+                      ? 'পড়ানোর অফার প্রকাশ করুন'
+                      : 'Share what you teach'
+                    : isBn
+                      ? 'বিনা খরচে · ২ মিনিটে'
+                      : 'Free · Reach tutors fast'}
                 </div>
               </div>
             </button>

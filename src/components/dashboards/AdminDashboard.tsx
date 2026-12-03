@@ -19,7 +19,8 @@ import {
   BookOpen,
   UserCheck,
   Trash2,
-  Loader2
+  Loader2,
+  ArrowRightLeft
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { isHiddenAdminAccount } from '../../utils/adminVisibility';
@@ -63,6 +64,7 @@ export const AdminDashboard: React.FC = () => {
     adminLearnerProfiles,
     adminTutorProfiles,
     adminTuitionPosts,
+    adminTutorOfferPosts,
     inspectedAdminUserId,
     setInspectedAdminUserId,
     openAdminUserProfile,
@@ -75,7 +77,10 @@ export const AdminDashboard: React.FC = () => {
     isPushEnabled,
     isPushBusy,
     requestBrowserNotifications,
-    adminDeleteUser
+    adminDeleteUser,
+    deleteTuitionPost,
+    deleteTutorOfferPost,
+    transferTuitionPostToTutorOffer
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('activity');
@@ -85,6 +90,7 @@ export const AdminDashboard: React.FC = () => {
   const [previewDoc, setPreviewDoc] = useState<{ title: string; url: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ uid: string; name: string } | null>(null);
   const [isDeletingUser, setIsDeletingUser] = useState(false);
+  const [transferringPostId, setTransferringPostId] = useState<string | null>(null);
 
   const pendingVerifications = verificationQueue.filter(v => v.status === 'pending');
   const pendingReports = reports.filter(r => r.status !== 'resolved');
@@ -127,10 +133,24 @@ export const AdminDashboard: React.FC = () => {
         tutor
       }));
 
-    return [...postItems, ...tutorItems].sort(
+    const offerItems = adminTutorOfferPosts
+      .filter(o => isWithinLast24Hours(o.createdAt))
+      .map(offer => ({
+        kind: 'offer' as const,
+        id: `offer_${offer.id}`,
+        title: offer.title,
+        actorName: offer.tutorName || 'Tutor',
+        actorId: offer.tutorId,
+        location: [offer.preferredAreas[0], offer.district].filter(Boolean).join(', '),
+        meta: `৳${offer.expectedSalaryMin.toLocaleString()}–${offer.expectedSalaryMax.toLocaleString()}/mo · ${offer.subjects.slice(0, 2).join(', ')} · ${offer.status}`,
+        createdAt: offer.createdAt || '',
+        offer
+      }));
+
+    return [...postItems, ...tutorItems, ...offerItems].sort(
       (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
     );
-  }, [adminTuitionPosts, adminTutorProfiles]);
+  }, [adminTuitionPosts, adminTutorProfiles, adminTutorOfferPosts]);
 
   const unifiedDirectory = useMemo<UnifiedAdminPerson[]>(() => {
     const uidSet = new Set<string>();
@@ -210,6 +230,8 @@ export const AdminDashboard: React.FC = () => {
     const openTuitionPosts = adminTuitionPosts.filter(p => p.status === 'open').length;
     const publishedTutorPosts = adminTutorProfiles.filter(t => t.isPublished !== false).length;
     const draftTutorPosts = adminTutorProfiles.length - publishedTutorPosts;
+    const totalTutorOffers = adminTutorOfferPosts.length;
+    const openTutorOffers = adminTutorOfferPosts.filter(o => o.status === 'open').length;
     const audienceCounts = computeMarketplaceAudienceCounts(
       adminUsers,
       adminTutorProfiles,
@@ -221,11 +243,13 @@ export const AdminDashboard: React.FC = () => {
       openTuitionPosts,
       publishedTutorPosts,
       draftTutorPosts,
+      totalTutorOffers,
+      openTutorOffers,
       totalTutors: audienceCounts.tutorCount,
       totalGuardians: audienceCounts.guardianCount,
       totalStudents: audienceCounts.studentCount
     };
-  }, [adminTuitionPosts, adminTutorProfiles, adminUsers, adminLearnerProfiles]);
+  }, [adminTuitionPosts, adminTutorProfiles, adminTutorOfferPosts, adminUsers, adminLearnerProfiles]);
 
   const filteredDirectory = useMemo(() => {
     const q = directorySearch.trim().toLowerCase();
@@ -330,7 +354,7 @@ export const AdminDashboard: React.FC = () => {
                 {platformMetrics.publishedTutorPosts}
               </div>
               <div className="text-[10px] font-medium text-[#52525B] mt-0.5 tabular-nums">
-                {platformMetrics.draftTutorPosts} drafts
+                {platformMetrics.openTutorOffers} offers · {platformMetrics.draftTutorPosts} drafts
               </div>
             </button>
 
@@ -655,8 +679,10 @@ export const AdminDashboard: React.FC = () => {
                         onClick={() => {
                           if (item.kind === 'tuition') {
                             viewTuitionDetail(item.post);
-                          } else {
+                          } else if (item.kind === 'tutor') {
                             viewTutorDetail(item.tutor);
+                          } else {
+                            openAdminUserProfile(item.actorId);
                           }
                         }}
                         onKeyDown={(e) => {
@@ -664,8 +690,10 @@ export const AdminDashboard: React.FC = () => {
                             e.preventDefault();
                             if (item.kind === 'tuition') {
                               viewTuitionDetail(item.post);
-                            } else {
+                            } else if (item.kind === 'tutor') {
                               viewTutorDetail(item.tutor);
+                            } else {
+                              openAdminUserProfile(item.actorId);
                             }
                           }
                         }}
@@ -674,7 +702,11 @@ export const AdminDashboard: React.FC = () => {
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex items-center gap-2 text-[11px] text-[#6B6B6B]">
                             <span className="font-bold text-[#C94A35]">
-                              {item.kind === 'tuition' ? 'Tuition Post' : 'Tutor Profile'}
+                              {item.kind === 'tuition'
+                                ? 'Need for a Tuition'
+                                : item.kind === 'offer'
+                                  ? 'Post Tuition (Tutor Offer)'
+                                  : 'Tutor Profile'}
                             </span>
                             <span aria-hidden="true">·</span>
                             <span>{formatRelativeTime(item.createdAt)}</span>
@@ -699,13 +731,178 @@ export const AdminDashboard: React.FC = () => {
                           <div className="text-[11px] text-[#6B6B6B] truncate">{item.meta}</div>
                         </div>
 
-                        <ArrowUpRight className="w-4 h-4 text-[#858585] shrink-0 mt-1" />
+                        <div className="flex items-center gap-1.5 shrink-0 mt-0.5">
+                          {item.kind === 'tuition' && (
+                            <button
+                              type="button"
+                              disabled={transferringPostId === item.post.id}
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                setTransferringPostId(item.post.id);
+                                try {
+                                  await transferTuitionPostToTutorOffer(item.post);
+                                } finally {
+                                  setTransferringPostId(null);
+                                }
+                              }}
+                              title="Transfer misplaced post to Tutor Post Tuition"
+                              className="h-7 px-2.5 rounded-full bg-[#EFEAFF] hover:bg-[#E1D8FF] border border-[#D4C7FF] text-[#18181B] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {transferringPostId === item.post.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                              ) : (
+                                <ArrowRightLeft className="w-3 h-3 shrink-0" />
+                              )}
+                              <span>Move to Post Tuition</span>
+                            </button>
+                          )}
+                          <ArrowUpRight className="w-4 h-4 text-[#858585] shrink-0" />
+                        </div>
                       </div>
                     ))}
                   </div>
                 )}
               </section>
             </div>
+
+            {adminTutorOfferPosts.length > 0 && (
+              <section className="ivory-card p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-base font-extrabold text-[#18181B]">
+                      Tutor Teaching Offers (Post Tuition · {adminTutorOfferPosts.length})
+                    </h2>
+                    <p className="text-[11px] text-[#6B6B6B]">
+                      Moderate live teaching offers published by registered tutors
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[340px] overflow-y-auto pr-0.5">
+                  {adminTutorOfferPosts.map(offer => (
+                    <div
+                      key={offer.id}
+                      className="p-3.5 rounded-2xl bg-[#F8F6F5] border border-[#EFEAE7] flex items-start justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <span className="font-bold uppercase text-[#15803D]">{offer.status}</span>
+                          <span className="text-[#6B6B6B]">· {offer.district}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openAdminUserProfile(offer.tutorId)}
+                          className="font-bold text-[#18181B] hover:text-[#EB624B] hover:underline text-left block truncate max-w-full cursor-pointer"
+                        >
+                          {offer.title}
+                        </button>
+                        <div className="text-[11px] text-[#52525B] truncate">
+                          {offer.tutorName} · {offer.subjects.slice(0, 3).join(', ')} · ৳
+                          {offer.expectedSalaryMin.toLocaleString()}–{offer.expectedSalaryMax.toLocaleString()}/mo
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => deleteTutorOfferPost(offer.id)}
+                        title={`Delete offer "${offer.title}"`}
+                        className="h-8 px-2.5 rounded-full bg-[#FFEBE6] hover:bg-[#FAD5CB] border border-[#F5C5B8] text-[#B91C1C] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3 h-3 shrink-0" />
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {adminTuitionPosts.length > 0 && (
+              <section className="ivory-card p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-base font-extrabold text-[#18181B]">
+                      Need for a Tuition Posts (Moderation &amp; Transfer · {adminTuitionPosts.length})
+                    </h2>
+                    <p className="text-[11px] text-[#6B6B6B]">
+                      If a tutor mistakenly posted under Need for a Tuition, transfer it cleanly into Tutor Post Tuition
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[360px] overflow-y-auto pr-0.5">
+                  {adminTuitionPosts.map(post => (
+                    <div
+                      key={post.id}
+                      className="p-3.5 rounded-2xl bg-[#F8F6F5] border border-[#EFEAE7] flex flex-col justify-between gap-2.5 text-xs"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <span className="font-bold uppercase text-[#C94A35]">{post.status}</span>
+                          <span className="text-[#6B6B6B]">
+                            · {post.district} · {post.postedDate}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => viewTuitionDetail(post)}
+                          className="font-bold text-[#18181B] hover:text-[#EB624B] hover:underline text-left block truncate max-w-full cursor-pointer"
+                        >
+                          {post.title}
+                        </button>
+                        <div className="text-[11px] text-[#52525B] truncate">
+                          By{' '}
+                          <button
+                            type="button"
+                            onClick={() => openAdminUserProfile(post.learnerId)}
+                            className="font-bold text-[#18181B] hover:text-[#EB624B] hover:underline cursor-pointer"
+                          >
+                            {post.learnerName || 'User'}
+                          </button>{' '}
+                          · {post.classGrade} · ৳{post.salaryOfferBDT.toLocaleString()}/mo
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-[#EAE4E1]">
+                        <button
+                          type="button"
+                          disabled={transferringPostId === post.id}
+                          onClick={async () => {
+                            setTransferringPostId(post.id);
+                            try {
+                              await transferTuitionPostToTutorOffer(post);
+                            } finally {
+                              setTransferringPostId(null);
+                            }
+                          }}
+                          className="h-8 px-3 rounded-full bg-[#EFEAFF] hover:bg-[#E1D8FF] border border-[#D4C7FF] text-[#18181B] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {transferringPostId === post.id ? (
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                          ) : (
+                            <ArrowRightLeft className="w-3 h-3 shrink-0" />
+                          )}
+                          <span>
+                            {transferringPostId === post.id
+                              ? 'Transferring...'
+                              : 'Transfer to Post Tuition'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteTuitionPost(post.id)}
+                          title={`Delete "${post.title}"`}
+                          className="h-8 px-2.5 rounded-full bg-[#FFEBE6] hover:bg-[#FAD5CB] border border-[#F5C5B8] text-[#B91C1C] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3 h-3 shrink-0" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
         )}
 

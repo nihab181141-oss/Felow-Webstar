@@ -11,7 +11,7 @@
         "phone": { "type": "string", "maxLength": 32 },
         "whatsappNumber": { "type": "string", "maxLength": 32 },
         "facebookUrl": { "type": "string", "maxLength": 512 },
-        "photoURL": { "type": "string", "maxLength": 150000 },
+        "photoURL": { "type": "string", "maxLength": 250000 },
         "activeRole": { "type": "string", "enum": ["learner", "tutor", "admin"] },
         "availableRoles": { "type": "array" },
         "learnerSubtype": { "type": "string", "enum": ["student", "guardian"] },
@@ -56,8 +56,8 @@
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "maxLength": 128 },
         "gender": { "type": "string", "enum": ["Male", "Female"] },
-        "avatar": { "type": "string", "maxLength": 150000 },
-        "profilePhotoURL": { "type": "string", "maxLength": 150000 },
+        "avatar": { "type": "string", "maxLength": 250000 },
+        "profilePhotoURL": { "type": "string", "maxLength": 250000 },
         "headline": { "type": "string", "maxLength": 256 },
         "bio": { "type": "string", "maxLength": 2048 },
         "experienceSummary": { "type": "string", "maxLength": 1024 },
@@ -179,6 +179,43 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["title", "learnerId", "classGrade", "medium", "district", "salaryOfferBDT", "status"]
+    },
+    "TutorOfferPost": {
+      "title": "TutorOfferPost",
+      "description": "Public teaching availability offer posted exclusively by tutors (no raw PII)",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 256 },
+        "tutorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tutorName": { "type": "string", "maxLength": 128 },
+        "tutorAvatar": { "type": "string", "maxLength": 250000 },
+        "tutorUniversity": { "type": "string", "maxLength": 256 },
+        "tutorDepartment": { "type": "string", "maxLength": 128 },
+        "headline": { "type": "string", "maxLength": 256 },
+        "subjects": { "type": "array" },
+        "classes": { "type": "array" },
+        "mediums": { "type": "array" },
+        "tuitionTypes": { "type": "array" },
+        "division": { "type": "string", "maxLength": 64 },
+        "district": { "type": "string", "maxLength": 64 },
+        "upazila": { "type": "string", "maxLength": 64 },
+        "preferredAreas": { "type": "array" },
+        "daysPerWeek": { "type": "number" },
+        "preferredTime": { "type": "string", "maxLength": 128 },
+        "expectedSalaryMin": { "type": "number" },
+        "expectedSalaryMax": { "type": "number" },
+        "isNegotiable": { "type": "boolean" },
+        "preferredStudentGender": { "type": "string", "enum": ["Any", "Male", "Female"] },
+        "availability": { "type": "string", "enum": ["Available Now", "Busy", "Available from Next Month"] },
+        "experienceSummary": { "type": "string", "maxLength": 1024 },
+        "teachingMethod": { "type": "string", "maxLength": 2048 },
+        "status": { "type": "string", "enum": ["open", "paused", "closed"] },
+        "isFeatured": { "type": "boolean" },
+        "postedDate": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["title", "tutorId", "tutorName", "subjects", "classes", "mediums", "tuitionTypes", "district", "expectedSalaryMin", "expectedSalaryMax", "daysPerWeek", "status", "isFeatured"]
     },
     "TuitionPrivateContact": {
       "title": "TuitionPrivateContact",
@@ -435,6 +472,10 @@
     "/tuitionPosts/{postId}/private/contact": {
       "schema": { "$ref": "#/entities/TuitionPrivateContact" },
       "description": "Private guardian WhatsApp and detailed street address"
+    },
+    "/tutorOfferPosts/{offerId}": {
+      "schema": { "$ref": "#/entities/TutorOfferPost" },
+      "description": "Public tutor availability offerings created strictly by verified tutors"
     },
     "/applications/{applicationId}": {
       "schema": { "$ref": "#/entities/Application" },

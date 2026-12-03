@@ -6,6 +6,8 @@ import {
   LearnerProfile,
   TuitionPost,
   TuitionPostStatus,
+  TutorOfferPost,
+  TutorOfferPostStatus,
   Application,
   Invitation,
   TutorProfileView,
@@ -54,6 +56,13 @@ import {
   fetchPublicTuitionPostsPage,
   fetchTuitionPostById,
   mapTuitionPostDoc,
+  createTutorOfferPostInFirestore,
+  updateTutorOfferPostInFirestore,
+  updateTutorOfferPostStatusInFirestore,
+  deleteTutorOfferPostInFirestore,
+  transferTuitionPostToTutorOfferInFirestore,
+  fetchPublicTutorOfferPostsPage,
+  mapTutorOfferPostDoc,
   submitApplicationInFirestore,
   updateApplicationStatusInFirestore,
   sendInvitationInFirestore,
@@ -134,6 +143,7 @@ interface AppContextType {
 
   tutors: TutorProfile[];
   tuitionPosts: TuitionPost[];
+  tutorOfferPosts: TutorOfferPost[];
   applications: Application[];
   invitations: Invitation[];
   tutorProfileViews: TutorProfileView[];
@@ -144,6 +154,7 @@ interface AppContextType {
   adminLearnerProfiles: LearnerProfile[];
   adminTutorProfiles: TutorProfile[];
   adminTuitionPosts: TuitionPost[];
+  adminTutorOfferPosts: TutorOfferPost[];
   inspectedAdminUserId: string | null;
   setInspectedAdminUserId: (uid: string | null) => void;
   openAdminUserProfile: (uid: string) => void;
@@ -178,8 +189,11 @@ interface AppContextType {
 
   editingTuition: TuitionPost | null;
   setEditingTuition: (tuition: TuitionPost | null) => void;
+  editingTutorOffer: TutorOfferPost | null;
+  setEditingTutorOffer: (offer: TutorOfferPost | null) => void;
   openCreateTuitionModal: () => void;
   openEditTuitionModal: (tuition: TuitionPost) => void;
+  openEditTutorOfferModal: (offer: TutorOfferPost) => void;
 
   isPostTuitionOpen: boolean;
   setIsPostTuitionOpen: (open: boolean) => void;
@@ -203,6 +217,12 @@ interface AppContextType {
   updateTuitionPost: (postId: string, updates: Partial<TuitionPost>) => Promise<void>;
   updateTuitionPostStatus: (postId: string, status: TuitionPostStatus) => Promise<void>;
   deleteTuitionPost: (postId: string) => Promise<void>;
+
+  postNewTutorOffer: (offer: Omit<TutorOfferPost, 'id' | 'tutorId' | 'tutorName' | 'postedDate' | 'status' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  updateTutorOfferPost: (offerId: string, updates: Partial<TutorOfferPost>) => Promise<void>;
+  updateTutorOfferPostStatus: (offerId: string, status: TutorOfferPostStatus) => Promise<void>;
+  deleteTutorOfferPost: (offerId: string) => Promise<void>;
+  transferTuitionPostToTutorOffer: (post: TuitionPost) => Promise<TutorOfferPost | null>;
 
   submitApplication: (application: Omit<Application, 'id' | 'appliedAt' | 'status'>) => Promise<void>;
   withdrawApplication: (appId: string) => Promise<void>;
@@ -388,6 +408,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [tutors, setTutors] = useState<TutorProfile[]>([]);
   const [tuitionPosts, setTuitionPosts] = useState<TuitionPost[]>([]);
+  const [tutorOfferPosts, setTutorOfferPosts] = useState<TutorOfferPost[]>([]);
   const [applications, setApplications] = useState<Application[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [tutorProfileViews, setTutorProfileViews] = useState<TutorProfileView[]>([]);
@@ -398,6 +419,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [adminLearnerProfiles, setAdminLearnerProfiles] = useState<LearnerProfile[]>([]);
   const [adminTutorProfiles, setAdminTutorProfiles] = useState<TutorProfile[]>([]);
   const [adminTuitionPosts, setAdminTuitionPosts] = useState<TuitionPost[]>([]);
+  const [adminTutorOfferPosts, setAdminTutorOfferPosts] = useState<TutorOfferPost[]>([]);
   const [inspectedAdminUserId, setInspectedAdminUserId] = useState<string | null>(null);
   const [isMarketplaceLoading, setIsMarketplaceLoading] = useState(true);
   const [browserNotifPermission, setBrowserNotifPermission] = useState<BrowserNotifPermission>(() =>
@@ -413,6 +435,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [selectedTutor, setSelectedTutor] = useState<TutorProfile | null>(null);
   const [selectedTuition, setSelectedTuition] = useState<TuitionPost | null>(null);
   const [editingTuition, setEditingTuition] = useState<TuitionPost | null>(null);
+  const [editingTutorOffer, setEditingTutorOffer] = useState<TutorOfferPost | null>(null);
 
   const [isPostTuitionOpen, setIsPostTuitionOpen] = useState(false);
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(false);
@@ -672,6 +695,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAdminLearnerProfiles([]);
         setAdminTutorProfiles([]);
         setAdminTuitionPosts([]);
+        setAdminTutorOfferPosts([]);
         setInspectedAdminUserId(null);
       }
       setIsAuthReady(true);
@@ -790,9 +814,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsMarketplaceLoading(true);
     Promise.all([
       fetchTutorProfilesPage(1000),
-      fetchPublicTuitionPostsPage(500)
+      fetchPublicTuitionPostsPage(500),
+      fetchPublicTutorOfferPostsPage(300)
     ])
-      .then(([tutorPage, remotePosts]) => {
+      .then(([tutorPage, remotePosts, remoteOffers]) => {
         if (!isMounted) return;
         const activeUid = firebaseUserRef.current?.uid;
         setTutors(prev => {
@@ -850,6 +875,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? prev.filter(p => p.learnerId === activeUid && !remoteIds.has(p.id))
             : [];
           return [...myExtraPosts, ...remotePosts];
+        });
+
+        setTutorOfferPosts(prev => {
+          const remoteIds = new Set(remoteOffers.map(o => o.id));
+          const myExtraOffers = activeUid
+            ? prev.filter(o => o.tutorId === activeUid && !remoteIds.has(o.id))
+            : [];
+          return [...myExtraOffers, ...remoteOffers];
         });
       })
       .finally(() => {
@@ -1125,6 +1158,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
+    const openOffersMap = new Map<string, TutorOfferPost>();
+    const myOffersMap = new Map<string, TutorOfferPost>();
+    const syncTutorOffersState = () => {
+      const merged = new Map<string, TutorOfferPost>();
+      openOffersMap.forEach((v, k) => {
+        if (!isHiddenAdminName(v.tutorName)) merged.set(k, v);
+      });
+      myOffersMap.forEach((v, k) => {
+        if (!isHiddenAdminName(v.tutorName)) merged.set(k, v);
+      });
+      const sorted = Array.from(merged.values()).sort((a, b) => {
+        const tb = Date.parse(b.createdAt || b.postedDate || '') || 0;
+        const ta = Date.parse(a.createdAt || a.postedDate || '') || 0;
+        return tb - ta;
+      });
+      setTutorOfferPosts(sorted);
+    };
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'tutorOfferPosts'), where('status', '==', 'open'), limit(300)),
+        (snapshot) => {
+          openOffersMap.clear();
+          snapshot.docs.forEach(d => {
+            const offer = mapTutorOfferPostDoc(d);
+            openOffersMap.set(offer.id, offer);
+          });
+          syncTutorOffersState();
+        },
+        (err) => {
+          console.warn('tutorOfferPosts listener fallback:', err);
+        }
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'tutorOfferPosts'), where('tutorId', '==', uid), limit(100)),
+        (snapshot) => {
+          myOffersMap.clear();
+          snapshot.docs.forEach(d => {
+            const offer = mapTutorOfferPostDoc(d);
+            myOffersMap.set(offer.id, offer);
+          });
+          syncTutorOffersState();
+        },
+        (err) => {
+          console.warn('my tutorOfferPosts listener fallback:', err);
+        }
+      )
+    );
+
     const mapAppDoc = (docSnap: any): Application => {
       const d = docSnap.data();
       return {
@@ -1260,6 +1345,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let latestLearnersList: LearnerProfile[] = [];
         let latestTutorsList: TutorProfile[] = [];
         let latestPostsList: TuitionPost[] = [];
+        let latestOffersList: TutorOfferPost[] = [];
         let usersReady = false;
         let learnersReady = false;
         let tutorsReady = false;
@@ -1304,6 +1390,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setAdminTuitionPosts(
             latestPostsList.filter(
               p => !hiddenUids.has(p.learnerId) && !isHiddenAdminName(p.learnerName)
+            )
+          );
+          setAdminTutorOfferPosts(
+            latestOffersList.filter(
+              o => !hiddenUids.has(o.tutorId) && !isHiddenAdminName(o.tutorName)
             )
           );
         };
@@ -1374,6 +1465,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }, err => console.warn('admin tuitionPosts listener:', err))
         );
         unsubs.push(
+          onSnapshot(query(collection(db, 'tutorOfferPosts'), limit(300)), snap => {
+            latestOffersList = snap.docs
+              .map(mapTutorOfferPostDoc)
+              .sort((a, b) => (Date.parse(b.createdAt || b.postedDate || '') || 0) - (Date.parse(a.createdAt || a.postedDate || '') || 0));
+            syncVisibleAdminCollections();
+          }, err => console.warn('admin tutorOfferPosts listener:', err))
+        );
+        unsubs.push(
           onSnapshot(query(collection(db, 'notifications'), where('userId', '==', 'ADMIN'), limit(60)), snap => {
             adminNotifsMap.clear();
             snap.docs.forEach(d => adminNotifsMap.set(d.id, mapNotifDoc(d)));
@@ -1386,6 +1485,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAdminLearnerProfiles([]);
         setAdminTutorProfiles([]);
         setAdminTuitionPosts([]);
+        setAdminTutorOfferPosts([]);
         unsubs.push(
           onSnapshot(query(collection(db, 'applications'), where('tutorId', '==', uid), limit(100)), snap => {
             tutorAppsMap.clear();
@@ -1610,6 +1710,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const openCreateTuitionModal = () => {
     setEditingTuition(null);
+    setEditingTutorOffer(null);
     setIsPostTuitionOpen(false);
     setMobileDetailOpen(false);
     setActiveView('posts');
@@ -1617,6 +1718,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const openEditTuitionModal = (tuition: TuitionPost) => {
+    setEditingTutorOffer(null);
     setEditingTuition(tuition);
     setIsPostTuitionOpen(false);
     setMobileDetailOpen(false);
@@ -1639,6 +1741,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const openEditTutorOfferModal = (offer: TutorOfferPost) => {
+    setEditingTuition(null);
+    setEditingTutorOffer(offer);
+    setIsPostTuitionOpen(false);
+    setMobileDetailOpen(false);
+    setActiveView('posts');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const toggleComparisonTutor = (tutorId: string) => {
     setComparisonTutorIds(prev => {
       if (prev.includes(tutorId)) {
@@ -1658,7 +1769,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // -------------------------------------------------------------
-  // Tuition Post Mutations
+  // Tuition Post Mutations ("Need for a Tuition" — Learners / Guardians ONLY)
   // -------------------------------------------------------------
 
   const postNewTuition = async (
@@ -1669,6 +1780,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsAuthModalOpen(true);
       showToast('Please sign in with Google to publish a tuition post.', 'info');
       return;
+    }
+    if (currentRole === 'tutor') {
+      const msg = 'Tutors cannot post student tuition requests. Use Post Tuition to publish your teaching offer.';
+      showToast(msg, 'error');
+      throw new Error(msg);
     }
 
     const tempId = `pending_${Date.now()}`;
@@ -1688,8 +1804,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     setTuitionPosts(prev => [newPost, ...prev]);
-    setIsPostTuitionOpen(false);
-    setEditingTuition(null);
 
     try {
       const firestoreId = await createTuitionPostInFirestore({
@@ -1702,8 +1816,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       if (firestoreId) {
         setTuitionPosts(prev => prev.map(p => (p.id === tempId ? { ...p, id: firestoreId } : p)));
-        showToast('Tuition requirement published and saved!', 'success');
       }
+      setIsPostTuitionOpen(false);
+      setEditingTuition(null);
+      showToast('Tuition requirement published and saved!', 'success');
     } catch (err: any) {
       setTuitionPosts(prev => prev.filter(p => p.id !== tempId));
       showToast(extractFriendlyErrorMessage(err, 'Failed to publish tuition post.'), 'error');
@@ -1713,23 +1829,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateTuitionPost = async (postId: string, updates: Partial<TuitionPost>) => {
     if (!firebaseUser) return;
+    if (currentRole === 'tutor') {
+      const msg = 'Tutors can only edit their own teaching offers, not student tuition requests.';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+
+    const prevPostsSnapshot = tuitionPosts;
+    const prevSelectedSnapshot = selectedTuition;
+
     setTuitionPosts(prev => prev.map(p => (p.id === postId ? { ...p, ...updates } : p)));
     if (selectedTuition?.id === postId) {
       setSelectedTuition(prev => (prev ? { ...prev, ...updates } : null));
     }
-    setIsPostTuitionOpen(false);
-    setEditingTuition(null);
 
     try {
       await updateTuitionPostInFirestore(postId, updates);
+      setIsPostTuitionOpen(false);
+      setEditingTuition(null);
       showToast('Tuition post updated!', 'success');
     } catch (err: any) {
+      setTuitionPosts(prevPostsSnapshot);
+      setSelectedTuition(prevSelectedSnapshot);
       showToast(extractFriendlyErrorMessage(err, 'Failed to update tuition post.'), 'error');
+      throw err;
     }
   };
 
   const updateTuitionPostStatus = async (postId: string, status: TuitionPostStatus) => {
     if (!firebaseUser) return;
+    const prevPostsSnapshot = tuitionPosts;
+    const prevSelectedSnapshot = selectedTuition;
+
     setTuitionPosts(prev => prev.map(p => (p.id === postId ? { ...p, status } : p)));
     if (selectedTuition?.id === postId) {
       setSelectedTuition(prev => (prev ? { ...prev, status } : null));
@@ -1737,15 +1868,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     try {
       await updateTuitionPostStatusInFirestore(postId, status);
+      showToast(`Tuition post marked as ${status.toUpperCase()}`, 'info');
     } catch (err: any) {
+      setTuitionPosts(prevPostsSnapshot);
+      setSelectedTuition(prevSelectedSnapshot);
       showToast(extractFriendlyErrorMessage(err, 'Failed to update post status.'), 'error');
-      return;
     }
-    showToast(`Tuition post marked as ${status.toUpperCase()}`, 'info');
   };
 
   const deleteTuitionPost = async (postId: string) => {
     if (!firebaseUser) return;
+    const prevPostsSnapshot = tuitionPosts;
+    const prevSelectedSnapshot = selectedTuition;
+
     setTuitionPosts(prev => prev.filter(p => p.id !== postId));
     if (selectedTuition?.id === postId) {
       setSelectedTuition(null);
@@ -1754,11 +1889,169 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     try {
       await deleteTuitionPostInFirestore(postId);
+      showToast('Tuition post deleted.', 'info');
     } catch (err: any) {
+      setTuitionPosts(prevPostsSnapshot);
+      setSelectedTuition(prevSelectedSnapshot);
       showToast(extractFriendlyErrorMessage(err, 'Failed to delete tuition post.'), 'error');
+    }
+  };
+
+  // -------------------------------------------------------------
+  // Tutor Offer Post Mutations ("Post Tuition" — Tutors ONLY)
+  // -------------------------------------------------------------
+
+  const postNewTutorOffer = async (
+    offerData: Omit<TutorOfferPost, 'id' | 'tutorId' | 'tutorName' | 'postedDate' | 'status' | 'createdAt' | 'updatedAt'>
+  ) => {
+    if (!firebaseUser) {
+      setAuthModalMode('login');
+      setIsAuthModalOpen(true);
+      showToast('Please sign in with Google as a Tutor to post a tuition offer.', 'info');
       return;
     }
-    showToast('Tuition post deleted.', 'info');
+    if (currentRole !== 'tutor' && currentRole !== 'admin') {
+      const msg = 'Only registered Tutor accounts can publish teaching offers via Post Tuition.';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+
+    const tempId = `pending_offer_${Date.now()}`;
+    const division = offerData.division || getDivisionByDistrict(offerData.district);
+    const resolvedName = myTutorProfile?.name || currentUser.name || 'Tutor';
+    const resolvedAvatar = myTutorProfile?.profilePhotoURL || myTutorProfile?.avatar || currentUser.avatar;
+    const resolvedUniv = offerData.tutorUniversity ?? myTutorProfile?.university ?? currentUser.university ?? '';
+    const resolvedDept = offerData.tutorDepartment ?? myTutorProfile?.department ?? currentUser.department ?? '';
+
+    const newOffer: TutorOfferPost = {
+      ...offerData,
+      division,
+      id: tempId,
+      tutorId: firebaseUser.uid,
+      tutorName: resolvedName,
+      tutorAvatar: resolvedAvatar,
+      tutorUniversity: resolvedUniv,
+      tutorDepartment: resolvedDept,
+      postedDate: new Date().toISOString().split('T')[0],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      status: 'open',
+      isFeatured: false
+    };
+
+    setTutorOfferPosts(prev => [newOffer, ...prev]);
+
+    try {
+      const firestoreId = await createTutorOfferPostInFirestore({
+        ...offerData,
+        division,
+        tutorId: firebaseUser.uid,
+        tutorName: resolvedName,
+        tutorAvatar: resolvedAvatar,
+        tutorUniversity: resolvedUniv,
+        tutorDepartment: resolvedDept,
+        isFeatured: false
+      });
+      if (firestoreId) {
+        setTutorOfferPosts(prev => prev.map(o => (o.id === tempId ? { ...o, id: firestoreId } : o)));
+      }
+      setEditingTutorOffer(null);
+      showToast('Teaching offer published to Post Tuition!', 'success');
+    } catch (err: any) {
+      setTutorOfferPosts(prev => prev.filter(o => o.id !== tempId));
+      showToast(extractFriendlyErrorMessage(err, 'Failed to publish teaching offer.'), 'error');
+      throw err;
+    }
+  };
+
+  const updateTutorOfferPost = async (offerId: string, updates: Partial<TutorOfferPost>) => {
+    if (!firebaseUser) return;
+    if (currentRole !== 'tutor' && currentRole !== 'admin') {
+      const msg = 'Only Tutor accounts can edit teaching offers.';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+
+    const prevOffersSnapshot = tutorOfferPosts;
+    setTutorOfferPosts(prev => prev.map(o => (o.id === offerId ? { ...o, ...updates } : o)));
+
+    try {
+      await updateTutorOfferPostInFirestore(offerId, updates);
+      setEditingTutorOffer(null);
+      showToast('Teaching offer updated!', 'success');
+    } catch (err: any) {
+      setTutorOfferPosts(prevOffersSnapshot);
+      showToast(extractFriendlyErrorMessage(err, 'Failed to update teaching offer.'), 'error');
+      throw err;
+    }
+  };
+
+  const updateTutorOfferPostStatus = async (offerId: string, status: TutorOfferPostStatus) => {
+    if (!firebaseUser) return;
+    const prevOffersSnapshot = tutorOfferPosts;
+    setTutorOfferPosts(prev => prev.map(o => (o.id === offerId ? { ...o, status } : o)));
+
+    try {
+      await updateTutorOfferPostStatusInFirestore(offerId, status);
+      showToast(`Teaching offer marked as ${status.toUpperCase()}`, 'info');
+    } catch (err: any) {
+      setTutorOfferPosts(prevOffersSnapshot);
+      showToast(extractFriendlyErrorMessage(err, 'Failed to update teaching offer status.'), 'error');
+    }
+  };
+
+  const deleteTutorOfferPost = async (offerId: string) => {
+    if (!firebaseUser) return;
+    const prevOffersSnapshot = tutorOfferPosts;
+    setTutorOfferPosts(prev => prev.filter(o => o.id !== offerId));
+
+    try {
+      await deleteTutorOfferPostInFirestore(offerId);
+      if (editingTutorOffer?.id === offerId) setEditingTutorOffer(null);
+      showToast('Teaching offer deleted.', 'info');
+    } catch (err: any) {
+      setTutorOfferPosts(prevOffersSnapshot);
+      showToast(extractFriendlyErrorMessage(err, 'Failed to delete teaching offer.'), 'error');
+    }
+  };
+
+  const transferTuitionPostToTutorOffer = async (
+    post: TuitionPost
+  ): Promise<TutorOfferPost | null> => {
+    if (!firebaseUser || currentRole !== 'admin') {
+      showToast('Only administrators can transfer posts across portals.', 'error');
+      return null;
+    }
+
+    try {
+      const matchedTutor =
+        adminTutorProfiles.find(t => t.id === post.learnerId || t.uid === post.learnerId) ||
+        tutors.find(t => t.id === post.learnerId || t.uid === post.learnerId) ||
+        null;
+      const createdOffer = await transferTuitionPostToTutorOfferInFirestore(post, matchedTutor);
+
+      setTuitionPosts(prev => prev.filter(p => p.id !== post.id));
+      setAdminTuitionPosts(prev => prev.filter(p => p.id !== post.id));
+      setTutorOfferPosts(prev => [createdOffer, ...prev.filter(o => o.id !== createdOffer.id)]);
+      setAdminTutorOfferPosts(prev => [createdOffer, ...prev.filter(o => o.id !== createdOffer.id)]);
+
+      if (selectedTuition?.id === post.id) {
+        setSelectedTuition(null);
+        if (activeView === 'tuition-detail') {
+          setDirectoryTab('tutors');
+          setActiveView('tutors');
+        }
+      }
+
+      showToast('Transferred to Tutor Post Tuition successfully!', 'success');
+      return createdOffer;
+    } catch (err: any) {
+      showToast(
+        extractFriendlyErrorMessage(err, 'Failed to transfer post to Tutor Post Tuition.'),
+        'error'
+      );
+      return null;
+    }
   };
 
   // -------------------------------------------------------------
@@ -2124,6 +2417,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
+    const prevTutorsSnapshot = tutors;
+    const prevSelectedTutorSnapshot = selectedTutor;
+    const prevCurrentUserSnapshot = currentUser;
+    const prevPrivateContactSnapshot = myPrivateContactRef.current;
+
     if (tutorId === currentUser.id || tutorId === currentUser.tutorProfileId) {
       myPrivateContactRef.current = {
         uid: tutorId,
@@ -2163,6 +2461,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       await saveTutorProfileInFirestore(tutorId, merged);
     } catch (err: any) {
+      setTutors(prevTutorsSnapshot);
+      setSelectedTutor(prevSelectedTutorSnapshot);
+      setCurrentUser(prevCurrentUserSnapshot);
+      myPrivateContactRef.current = prevPrivateContactSnapshot;
       showToast(extractFriendlyErrorMessage(err, 'Failed to save tutor profile to Firestore.'), 'error');
       throw err;
     }
@@ -2300,6 +2602,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       phoneVisibility: profile.phoneVisibility ?? currentUser.phoneVisibility,
       profileCompletion: 100
     };
+
+    const prevLearnerSnapshot = learnerProfile;
+    const prevCurrentUserSnapshot = currentUser;
+
     setLearnerProfile(nextProfile);
     setCurrentUser(prev => ({
       ...prev,
@@ -2318,6 +2624,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       await saveLearnerProfileInFirestore(firebaseUser.uid, nextProfile);
     } catch (err: any) {
+      setLearnerProfile(prevLearnerSnapshot);
+      setCurrentUser(prevCurrentUserSnapshot);
       showToast(extractFriendlyErrorMessage(err, 'Failed to save learner profile.'), 'error');
       throw err;
     }
@@ -2568,6 +2876,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('Document submitted for admin verification audit.', 'success');
     } catch (err: any) {
       showToast(extractFriendlyErrorMessage(err, 'Could not submit verification document.'), 'error');
+      throw err;
     }
   };
 
@@ -2690,11 +2999,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAdminLearnerProfiles([]);
       setAdminTutorProfiles([]);
       setAdminTuitionPosts([]);
+      setAdminTutorOfferPosts([]);
       setInspectedAdminUserId(null);
       setSavedTutorIds([]);
       setSavedTuitionIds([]);
       setComparisonTutorIds([]);
       setEditingTuition(null);
+      setEditingTutorOffer(null);
       setIsPostTuitionOpen(false);
       setIsApplyModalOpen(false);
       showToast('Signed out of FeLoW WebStaR.', 'info');
@@ -2717,6 +3028,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCurrentRole('learner');
       setTutors(prev => prev.filter(t => t.id !== uidToDelete && t.uid !== uidToDelete));
       setTuitionPosts(prev => prev.filter(p => p.learnerId !== uidToDelete));
+      setTutorOfferPosts(prev => prev.filter(o => o.tutorId !== uidToDelete));
       setSelectedTutor(prev => (prev && (prev.id === uidToDelete || prev.uid === uidToDelete) ? null : prev));
       setSelectedTuition(prev => (prev && prev.learnerId === uidToDelete ? null : prev));
       setApplications([]);
@@ -2728,11 +3040,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAdminLearnerProfiles([]);
       setAdminTutorProfiles([]);
       setAdminTuitionPosts([]);
+      setAdminTutorOfferPosts([]);
       setInspectedAdminUserId(null);
       setSavedTutorIds([]);
       setSavedTuitionIds([]);
       setComparisonTutorIds([]);
       setEditingTuition(null);
+      setEditingTutorOffer(null);
       setIsPostTuitionOpen(false);
       setIsApplyModalOpen(false);
       setActiveView('landing');
@@ -2748,10 +3062,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await adminDeleteUserAccountInFirestore(targetUid);
       setTutors(prev => prev.filter(t => t.id !== targetUid && t.uid !== targetUid));
       setTuitionPosts(prev => prev.filter(p => p.learnerId !== targetUid));
+      setTutorOfferPosts(prev => prev.filter(o => o.tutorId !== targetUid));
       setAdminUsers(prev => prev.filter(u => u.id !== targetUid));
       setAdminTutorProfiles(prev => prev.filter(t => t.id !== targetUid && t.uid !== targetUid));
       setAdminLearnerProfiles(prev => prev.filter(l => l.uid !== targetUid));
       setAdminTuitionPosts(prev => prev.filter(p => p.learnerId !== targetUid));
+      setAdminTutorOfferPosts(prev => prev.filter(o => o.tutorId !== targetUid));
       setVerificationQueue(prev => prev.filter(v => v.tutorId !== targetUid));
       setApplications(prev => prev.filter(a => a.tutorId !== targetUid && a.learnerId !== targetUid));
       setInvitations(prev => prev.filter(i => i.tutorId !== targetUid && i.learnerId !== targetUid));
@@ -2878,6 +3194,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSearchQuery,
         tutors,
         tuitionPosts,
+        tutorOfferPosts,
         applications,
         invitations,
         tutorProfileViews,
@@ -2888,6 +3205,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         adminLearnerProfiles,
         adminTutorProfiles,
         adminTuitionPosts,
+        adminTutorOfferPosts,
         inspectedAdminUserId,
         setInspectedAdminUserId,
         openAdminUserProfile,
@@ -2916,8 +3234,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         viewTuitionDetail,
         editingTuition,
         setEditingTuition,
+        editingTutorOffer,
+        setEditingTutorOffer,
         openCreateTuitionModal,
         openEditTuitionModal,
+        openEditTutorOfferModal,
         isPostTuitionOpen,
         setIsPostTuitionOpen,
         isApplyModalOpen,
@@ -2936,6 +3257,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateTuitionPost,
         updateTuitionPostStatus,
         deleteTuitionPost,
+        postNewTutorOffer,
+        updateTutorOfferPost,
+        updateTutorOfferPostStatus,
+        deleteTutorOfferPost,
+        transferTuitionPostToTutorOffer,
         submitApplication,
         withdrawApplication,
         updateApplicationStatus,

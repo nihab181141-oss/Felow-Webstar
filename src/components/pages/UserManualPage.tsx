@@ -97,8 +97,8 @@ export const UserManualPage: React.FC = () => {
       bodyBn:
         'যোগ্য বিশ্ববিদ্যালয় টিউটরদের আবেদন পেতে শ্রেণি, বিষয়, এলাকা, সপ্তাহে কয়দিন এবং সম্মানী উল্লেখ করে একটি টিউশন বিজ্ঞপ্তি পোস্ট করুন।',
       action: {
-        labelEn: 'Post a Tuition Now',
-        labelBn: 'এখনই টিউশন পোস্ট করুন',
+        labelEn: 'Post Need for a Tuition',
+        labelBn: 'টিউটর প্রয়োজন পোস্ট করুন',
         onClick: () => {
           if (!isAuthenticated) {
             void openLoginForPortal('learner', 'register');

@@ -647,7 +647,19 @@ export const Header: React.FC = () => {
             className="hidden sm:inline-flex h-10 px-4 bg-[#EB624B] hover:bg-[#DC533D] text-white text-xs sm:text-sm font-bold rounded-full items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98] whitespace-nowrap shrink-0 shadow-xs"
           >
             <Plus className="w-4 h-4 shrink-0" />
-            <span>{language === 'bn' ? 'টিউশন পোস্ট' : 'Post Tuition'}</span>
+            <span>
+              {currentRole === 'tutor'
+                ? language === 'bn'
+                  ? 'টিউশন পোস্ট'
+                  : 'Post Tuition'
+                : currentRole === 'learner'
+                  ? language === 'bn'
+                    ? 'টিউটর প্রয়োজন'
+                    : 'Need Tuition'
+                  : language === 'bn'
+                    ? 'পোস্ট করুন'
+                    : 'Post Now'}
+            </span>
           </button>
 
           {isAuthenticated ? (

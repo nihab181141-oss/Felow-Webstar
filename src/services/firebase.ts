@@ -19,6 +19,7 @@ import {
   addDoc,
   updateDoc,
   deleteDoc,
+  deleteField,
   collection,
   query,
   where,
@@ -51,6 +52,10 @@ import {
   LearnerProfile,
   TuitionPost,
   TuitionPostStatus,
+  TutorOfferPost,
+  TutorOfferPostStatus,
+  CurriculumMedium,
+  TuitionType,
   Application,
   Invitation,
   NotificationItem,
@@ -214,19 +219,38 @@ function stripUndefined<T extends Record<string, any>>(obj: T): Record<string, a
 const DATA_AVATAR_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
 const DATA_VERIFICATION_DOC_RE = /^data:(image\/(jpeg|jpg|png|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i;
 
+const ALLOWED_TUTOR_PROFILE_DOC_KEYS = new Set([
+  'uid', 'name', 'gender', 'avatar', 'profilePhotoURL', 'headline', 'bio', 'experienceSummary',
+  'university', 'degree', 'department', 'academicYear', 'semester', 'passingYear', 'gpa',
+  'schoolName', 'collegeName', 'sscGpa', 'hscGpa', 'achievements', 'division', 'district',
+  'upazila', 'preferredAreas', 'mediums', 'classes', 'subjects', 'tuitionTypes',
+  'expectedSalaryMin', 'expectedSalaryMax', 'daysPerWeek', 'experienceYears',
+  'verification', 'badges', 'rating', 'reviewCount', 'completedTuitionsCount',
+  'isFeatured', 'whatsappPublic', 'whatsappConsent', 'profileVisibility',
+  'contactVisibility', 'isPublished', 'availability', 'teachingStyleSummary',
+  'profileCompletion', 'createdAt', 'updatedAt'
+]);
+
+function isValidExistingCreatedAt(val: unknown): boolean {
+  return (
+    val instanceof Timestamp ||
+    (typeof val === 'string' && val.trim().length > 0 && val.trim().length <= 40)
+  );
+}
+
 function sanitizePublicAvatarField(val?: string | null): string {
   const trimmed = (val || '').trim();
   if (!trimmed || isPlaceholderAvatar(trimmed)) return '';
   if (/^data:/i.test(trimmed)) {
-    return DATA_AVATAR_RE.test(trimmed) && trimmed.length <= 150000 ? trimmed : '';
+    return DATA_AVATAR_RE.test(trimmed) && trimmed.length <= 250000 ? trimmed : '';
   }
-  return trimmed.slice(0, 1024);
+  return trimmed.slice(0, 2048);
 }
 
 function sanitizeHttpOnlyAvatarField(val?: string | null): string {
   const trimmed = (val || '').trim();
   if (!trimmed || isPlaceholderAvatar(trimmed) || /^data:/i.test(trimmed)) return '';
-  return trimmed.slice(0, 1024);
+  return trimmed.slice(0, 2048);
 }
 
 function sanitizeVerificationDocField(val?: string | null): string | undefined {
@@ -235,7 +259,7 @@ function sanitizeVerificationDocField(val?: string | null): string | undefined {
   if (/^data:/i.test(trimmed)) {
     return DATA_VERIFICATION_DOC_RE.test(trimmed) && trimmed.length <= 380000 ? trimmed : undefined;
   }
-  return trimmed.slice(0, 1024);
+  return trimmed.slice(0, 2048);
 }
 
 function withPromiseTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -388,18 +412,28 @@ export async function loginWithGooglePopup(
       if (!existingData.name && safeDisplayName) updates.name = safeDisplayName;
       if (!existingData.photoURL && safePhotoUrl) updates.photoURL = safePhotoUrl;
 
-      const currentRoles: string[] = Array.isArray(existingData.availableRoles)
-        ? existingData.availableRoles.filter((r: string) => r === 'learner' || r === 'tutor')
-        : ['learner'];
+      if (isHiddenAdminLogin) {
+        if (existingData.activeRole !== 'admin') {
+          updates.activeRole = 'admin';
+        }
+        const curAvail = Array.isArray(existingData.availableRoles) ? existingData.availableRoles : [];
+        if (!curAvail.includes('admin')) {
+          updates.availableRoles = ['admin'];
+        }
+      } else {
+        const currentRoles: string[] = Array.isArray(existingData.availableRoles)
+          ? existingData.availableRoles.filter((r: string) => r === 'learner' || r === 'tutor')
+          : ['learner'];
 
-      if (existingData.activeRole !== safeRole) {
-        updates.activeRole = safeRole;
-      }
-      if (!currentRoles.includes(safeRole)) {
-        updates.availableRoles = Array.from(new Set([...currentRoles, safeRole]));
-      }
-      if (safeRole === 'learner' && existingData.learnerSubtype !== learnerSubtype) {
-        updates.learnerSubtype = learnerSubtype;
+        if (existingData.activeRole !== safeRole) {
+          updates.activeRole = safeRole;
+        }
+        if (!currentRoles.includes(safeRole)) {
+          updates.availableRoles = Array.from(new Set([...currentRoles, safeRole]));
+        }
+        if (safeRole === 'learner' && existingData.learnerSubtype !== learnerSubtype) {
+          updates.learnerSubtype = learnerSubtype;
+        }
       }
 
       if (!(existingData.createdAt instanceof Timestamp)) {
@@ -509,9 +543,14 @@ export async function updateUserRoleSettingsInFirestore(
     const userRef = doc(db, 'users', uid);
     const snap = await getDoc(userRef);
     if (snap.exists()) {
+      const existingData = snap.data() || {};
+      if (existingData.activeRole === 'admin' || isHiddenAdminEmail(existingData.email)) {
+        return;
+      }
       await updateDoc(userRef, {
         activeRole: safeActiveRole,
         availableRoles: finalRoles,
+        ...(existingData.createdAt instanceof Timestamp ? {} : { createdAt: serverTimestamp() }),
         updatedAt: serverTimestamp()
       });
     } else if (auth.currentUser && auth.currentUser.uid === uid) {
@@ -1055,14 +1094,14 @@ export async function saveTutorProfileInFirestore(
       collegeName: trimStr(mergedRaw.collegeName, 256),
       sscGpa: trimStr(mergedRaw.sscGpa, 32),
       hscGpa: trimStr(mergedRaw.hscGpa, 32),
-      achievements: cleanStringArray(mergedRaw.achievements, 15, 128),
+      achievements: cleanStringArray(mergedRaw.achievements, 20, 128),
       division: trimStr(mergedRaw.division, 64),
       district: trimStr(mergedRaw.district, 64) || 'Dhaka',
       upazila: trimStr(mergedRaw.upazila, 64),
-      preferredAreas: cleanStringArray(mergedRaw.preferredAreas, 20, 128),
+      preferredAreas: cleanStringArray(mergedRaw.preferredAreas, 30, 128),
       mediums: cleanStringArray(mergedRaw.mediums, 10, 64),
-      classes: cleanStringArray(mergedRaw.classes, 20, 64),
-      subjects: cleanStringArray(mergedRaw.subjects, 30, 64),
+      classes: cleanStringArray(mergedRaw.classes, 30, 64),
+      subjects: cleanStringArray(mergedRaw.subjects, 40, 64),
       tuitionTypes: cleanStringArray(mergedRaw.tuitionTypes, 10, 64),
       expectedSalaryMin: cleanMinSalary,
       expectedSalaryMax: cleanMaxSalary,
@@ -1081,7 +1120,7 @@ export async function saveTutorProfileInFirestore(
       completedTuitionsCount:
         typeof existingData.completedTuitionsCount === 'number' ? existingData.completedTuitionsCount : 0,
       isFeatured: typeof existingData.isFeatured === 'boolean' ? existingData.isFeatured : false,
-      badges: Array.isArray(existingData.badges) ? existingData.badges.slice(0, 15) : [],
+      badges: Array.isArray(existingData.badges) ? existingData.badges.slice(0, 20) : [],
       verification:
         existingData.verification &&
         typeof existingData.verification === 'object' &&
@@ -1095,7 +1134,7 @@ export async function saveTutorProfileInFirestore(
               qualification: existingData.verification?.qualification || { status: 'unverified' }
             },
       createdAt:
-        existingSnap.exists() && existingData.createdAt instanceof Timestamp
+        existingSnap.exists() && isValidExistingCreatedAt(existingData.createdAt)
           ? existingData.createdAt
           : serverTimestamp(),
       updatedAt: serverTimestamp()
@@ -1127,6 +1166,12 @@ export async function saveTutorProfileInFirestore(
       const userSnap = await getDoc(userRef);
       const formattedPhone = (finalNormWa ? `+${finalNormWa}` : finalRawWa).slice(0, 32);
       if (userSnap.exists()) {
+        const uData = userSnap.data() || {};
+        const isTargetAdmin = uData.activeRole === 'admin' || isHiddenAdminEmail(uData.email);
+        const existingRoles: string[] = Array.isArray(uData.availableRoles)
+          ? uData.availableRoles.filter((r: string) => r === 'learner' || r === 'tutor')
+          : [];
+        const syncedRoles = Array.from(new Set([...existingRoles, 'tutor']));
         await updateDoc(
           userRef,
           stripUndefined({
@@ -1138,7 +1183,8 @@ export async function saveTutorProfileInFirestore(
             division: canonicalDoc.division,
             district: canonicalDoc.district,
             upazila: canonicalDoc.upazila,
-            ...(userSnap.data()?.createdAt instanceof Timestamp ? {} : { createdAt: serverTimestamp() }),
+            ...(!isTargetAdmin ? { activeRole: 'tutor', availableRoles: syncedRoles } : {}),
+            ...(uData.createdAt instanceof Timestamp ? {} : { createdAt: serverTimestamp() }),
             updatedAt: serverTimestamp()
           })
         );
@@ -1757,6 +1803,445 @@ export function mapTuitionPostDoc(
 }
 
 // -------------------------------------------------------------
+// Tutor Offer Posts CRUD ("Post Tuition" — Tutors ONLY)
+// -------------------------------------------------------------
+
+export function mapTutorOfferPostDoc(
+  docSnap: QueryDocumentSnapshot<DocumentData> | DocumentSnapshot<DocumentData>
+): TutorOfferPost {
+  const d = docSnap.data() || {};
+  return {
+    id: docSnap.id,
+    title: d.title || 'Available for Tuition',
+    tutorId: d.tutorId || '',
+    tutorName: d.tutorName || 'Tutor',
+    tutorAvatar: d.tutorAvatar || DEFAULT_PLACEHOLDER_AVATAR,
+    tutorUniversity: d.tutorUniversity || '',
+    tutorDepartment: d.tutorDepartment || '',
+    headline: d.headline || '',
+    subjects: Array.isArray(d.subjects) ? d.subjects : [],
+    classes: Array.isArray(d.classes) ? d.classes : [],
+    mediums: Array.isArray(d.mediums) ? d.mediums : ['Bangla Medium'],
+    tuitionTypes: Array.isArray(d.tuitionTypes) ? d.tuitionTypes : ['Home Tuition'],
+    division: d.division || 'Dhaka',
+    district: d.district || 'Dhaka',
+    upazila: d.upazila || '',
+    preferredAreas: Array.isArray(d.preferredAreas) ? d.preferredAreas : [],
+    daysPerWeek: Number(d.daysPerWeek) || 3,
+    preferredTime: d.preferredTime || '',
+    expectedSalaryMin: Number(d.expectedSalaryMin) || 5000,
+    expectedSalaryMax: Number(d.expectedSalaryMax) || 10000,
+    isNegotiable: d.isNegotiable ?? true,
+    preferredStudentGender: d.preferredStudentGender || 'Any',
+    availability: d.availability || 'Available Now',
+    experienceSummary: d.experienceSummary || '',
+    teachingMethod: d.teachingMethod || '',
+    status: d.status || 'open',
+    isFeatured: Boolean(d.isFeatured),
+    postedDate: d.postedDate || toIsoDateString(d.createdAt, new Date().toISOString()).split('T')[0],
+    createdAt: toIsoDateString(d.createdAt),
+    updatedAt: toIsoDateString(d.updatedAt)
+  };
+}
+
+export async function fetchPublicTutorOfferPostsPage(pageSize = 300): Promise<TutorOfferPost[]> {
+  const path = 'tutorOfferPosts';
+  try {
+    const q = query(collection(db, path), where('status', '==', 'open'), limit(pageSize));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map(mapTutorOfferPostDoc)
+      .filter(offer => !isHiddenAdminName(offer.tutorName))
+      .sort((a, b) => {
+        const tb = Date.parse(b.createdAt || b.postedDate || '') || 0;
+        const ta = Date.parse(a.createdAt || a.postedDate || '') || 0;
+        return tb - ta;
+      });
+  } catch (error) {
+    console.warn('fetchPublicTutorOfferPostsPage fallback:', error);
+    return [];
+  }
+}
+
+export async function createTutorOfferPostInFirestore(
+  offer: Omit<TutorOfferPost, 'id' | 'postedDate' | 'status' | 'createdAt' | 'updatedAt'>
+): Promise<string> {
+  const path = 'tutorOfferPosts';
+  try {
+    const cleanMin = Math.max(0, Math.min(500000, Math.round(Number(offer.expectedSalaryMin) || 5000)));
+    const cleanMax = Math.max(
+      cleanMin,
+      Math.min(500000, Math.round(Number(offer.expectedSalaryMax) || cleanMin))
+    );
+    const cleanSubjects = (Array.isArray(offer.subjects) ? offer.subjects : [])
+      .map(s => String(s || '').trim().slice(0, 64))
+      .filter(Boolean)
+      .slice(0, 30);
+    const cleanClasses = (Array.isArray(offer.classes) ? offer.classes : [])
+      .map(c => String(c || '').trim().slice(0, 64))
+      .filter(Boolean)
+      .slice(0, 20);
+    const cleanMediums = (Array.isArray(offer.mediums) ? offer.mediums : [])
+      .map(m => String(m || '').trim().slice(0, 64))
+      .filter(Boolean)
+      .slice(0, 10);
+    const cleanTuitionTypes = (Array.isArray(offer.tuitionTypes) ? offer.tuitionTypes : [])
+      .map(t => String(t || '').trim().slice(0, 64))
+      .filter(Boolean)
+      .slice(0, 10);
+    const cleanAreas = (Array.isArray(offer.preferredAreas) ? offer.preferredAreas : [])
+      .map(a => String(a || '').trim().slice(0, 128))
+      .filter(Boolean)
+      .slice(0, 25);
+
+    const safeAvatar = sanitizePublicAvatarField(offer.tutorAvatar);
+    const safeGender =
+      offer.preferredStudentGender === 'Male' || offer.preferredStudentGender === 'Female'
+        ? offer.preferredStudentGender
+        : 'Any';
+    const safeAvailability =
+      offer.availability === 'Busy' || offer.availability === 'Available from Next Month'
+        ? offer.availability
+        : 'Available Now';
+
+    const cleanPublic = stripUndefined({
+      title: String(offer.title || 'Available to Teach').trim().slice(0, 256),
+      tutorId: offer.tutorId,
+      tutorName: String(offer.tutorName || auth.currentUser?.displayName || 'Tutor').trim().slice(0, 128) || 'Tutor',
+      ...(safeAvatar ? { tutorAvatar: safeAvatar } : {}),
+      tutorUniversity: offer.tutorUniversity ? String(offer.tutorUniversity).trim().slice(0, 256) : undefined,
+      tutorDepartment: offer.tutorDepartment ? String(offer.tutorDepartment).trim().slice(0, 128) : undefined,
+      headline: offer.headline ? String(offer.headline).trim().slice(0, 256) : undefined,
+      subjects: cleanSubjects.length > 0 ? cleanSubjects : ['General Teaching'],
+      classes: cleanClasses.length > 0 ? cleanClasses : ['Class 9-10 (SSC)'],
+      mediums: cleanMediums.length > 0 ? cleanMediums : ['Bangla Medium'],
+      tuitionTypes: cleanTuitionTypes.length > 0 ? cleanTuitionTypes : ['Home Tuition'],
+      division: offer.division ? String(offer.division).trim().slice(0, 64) : undefined,
+      district: String(offer.district || 'Dhaka').trim().slice(0, 64) || 'Dhaka',
+      upazila: offer.upazila ? String(offer.upazila).trim().slice(0, 64) : undefined,
+      preferredAreas: cleanAreas,
+      daysPerWeek: Math.max(1, Math.min(7, Math.round(Number(offer.daysPerWeek) || 3))),
+      preferredTime: offer.preferredTime ? String(offer.preferredTime).trim().slice(0, 128) : undefined,
+      expectedSalaryMin: cleanMin,
+      expectedSalaryMax: cleanMax,
+      isNegotiable: Boolean(offer.isNegotiable ?? true),
+      preferredStudentGender: safeGender,
+      availability: safeAvailability,
+      experienceSummary: offer.experienceSummary ? String(offer.experienceSummary).trim().slice(0, 1024) : undefined,
+      teachingMethod: offer.teachingMethod ? String(offer.teachingMethod).trim().slice(0, 2048) : undefined,
+      status: 'open',
+      isFeatured: false,
+      postedDate: new Date().toISOString().split('T')[0],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+
+    const docRef = await addDoc(collection(db, path), cleanPublic);
+
+    await notifyAdminsInFirestore({
+      title: 'New Tutor Teaching Offer',
+      message: `${cleanPublic.tutorName} posted a teaching offer "${cleanPublic.title}" in ${cleanPublic.district}.`,
+      type: 'tuition',
+      actionView: 'tutor-detail',
+      targetId: offer.tutorId
+    }).catch(() => undefined);
+
+    return docRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateTutorOfferPostInFirestore(
+  offerId: string,
+  updates: Partial<TutorOfferPost>
+): Promise<void> {
+  const path = `tutorOfferPosts/${offerId}`;
+  try {
+    const clean = stripUndefined({ ...updates });
+    delete clean.id;
+    delete clean.tutorId;
+    delete clean.createdAt;
+    delete clean.isFeatured;
+    delete clean.postedDate;
+
+    if (typeof clean.title === 'string') clean.title = clean.title.trim().slice(0, 256);
+    if (typeof clean.tutorName === 'string') clean.tutorName = clean.tutorName.trim().slice(0, 128);
+    if (typeof clean.tutorAvatar === 'string') {
+      const safeAvatar = sanitizePublicAvatarField(clean.tutorAvatar);
+      if (safeAvatar) clean.tutorAvatar = safeAvatar;
+      else delete clean.tutorAvatar;
+    }
+    if (typeof clean.tutorUniversity === 'string') clean.tutorUniversity = clean.tutorUniversity.trim().slice(0, 256);
+    if (typeof clean.tutorDepartment === 'string') clean.tutorDepartment = clean.tutorDepartment.trim().slice(0, 128);
+    if (typeof clean.headline === 'string') clean.headline = clean.headline.trim().slice(0, 256);
+    if (Array.isArray(clean.subjects)) {
+      clean.subjects = clean.subjects.map((s: string) => String(s).trim().slice(0, 64)).filter(Boolean).slice(0, 30);
+    }
+    if (Array.isArray(clean.classes)) {
+      clean.classes = clean.classes.map((c: string) => String(c).trim().slice(0, 64)).filter(Boolean).slice(0, 20);
+    }
+    if (Array.isArray(clean.mediums)) {
+      clean.mediums = clean.mediums.map((m: string) => String(m).trim().slice(0, 64)).filter(Boolean).slice(0, 10);
+    }
+    if (Array.isArray(clean.tuitionTypes)) {
+      clean.tuitionTypes = clean.tuitionTypes.map((t: string) => String(t).trim().slice(0, 64)).filter(Boolean).slice(0, 10);
+    }
+    if (Array.isArray(clean.preferredAreas)) {
+      clean.preferredAreas = clean.preferredAreas.map((a: string) => String(a).trim().slice(0, 128)).filter(Boolean).slice(0, 25);
+    }
+    if (typeof clean.division === 'string') clean.division = clean.division.trim().slice(0, 64);
+    if (typeof clean.district === 'string') clean.district = clean.district.trim().slice(0, 64);
+    if (typeof clean.upazila === 'string') clean.upazila = clean.upazila.trim().slice(0, 64);
+    if (typeof clean.preferredTime === 'string') clean.preferredTime = clean.preferredTime.trim().slice(0, 128);
+    if (typeof clean.experienceSummary === 'string') clean.experienceSummary = clean.experienceSummary.trim().slice(0, 1024);
+    if (typeof clean.teachingMethod === 'string') clean.teachingMethod = clean.teachingMethod.trim().slice(0, 2048);
+    if (clean.daysPerWeek !== undefined) {
+      clean.daysPerWeek = Math.max(1, Math.min(7, Math.round(Number(clean.daysPerWeek) || 3)));
+    }
+    if (clean.expectedSalaryMin !== undefined) {
+      clean.expectedSalaryMin = Math.max(0, Math.min(500000, Math.round(Number(clean.expectedSalaryMin) || 0)));
+    }
+    if (clean.expectedSalaryMax !== undefined) {
+      const floor = typeof clean.expectedSalaryMin === 'number' ? clean.expectedSalaryMin : 0;
+      clean.expectedSalaryMax = Math.max(floor, Math.min(500000, Math.round(Number(clean.expectedSalaryMax) || floor)));
+    }
+    clean.updatedAt = serverTimestamp();
+
+    await updateDoc(doc(db, 'tutorOfferPosts', offerId), clean);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateTutorOfferPostStatusInFirestore(
+  offerId: string,
+  status: TutorOfferPostStatus
+): Promise<void> {
+  const path = `tutorOfferPosts/${offerId}`;
+  try {
+    await updateDoc(doc(db, 'tutorOfferPosts', offerId), {
+      status,
+      updatedAt: serverTimestamp()
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteTutorOfferPostInFirestore(offerId: string): Promise<void> {
+  const path = `tutorOfferPosts/${offerId}`;
+  try {
+    await deleteDoc(doc(db, 'tutorOfferPosts', offerId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function transferTuitionPostToTutorOfferInFirestore(
+  post: TuitionPost,
+  existingTutorProfile?: TutorProfile | null
+): Promise<TutorOfferPost> {
+  const path = `tutorOfferPosts (transfer from tuitionPosts/${post.id})`;
+  try {
+    const tutorId = String(post.learnerId || '').trim();
+    if (!tutorId) {
+      throw new Error('Original creator ID is missing on this post.');
+    }
+
+    const tutorProfile =
+      existingTutorProfile || (await fetchTutorProfileById(tutorId).catch(() => null));
+
+    const rawTitle = String(post.title || '').trim();
+    const normalizedTitle = (
+      rawTitle
+        .replace(/Tutor Needed/gi, 'Tuition Available')
+        .replace(/টিউটর প্রয়োজন/g, 'পড়াতে আগ্রহী') || 'Available for Tuition'
+    )
+      .trim()
+      .slice(0, 256);
+
+    const rawDesc = String(post.requirementsDescription || '').trim();
+    const normalizedDesc = rawDesc
+      .replace(/^Looking for an experienced tutor for/i, 'Experienced tutor available for')
+      .trim();
+
+    const cleanSubjects = (
+      Array.isArray(post.subjects) && post.subjects.length > 0
+        ? post.subjects
+        : tutorProfile?.subjects && tutorProfile.subjects.length > 0
+          ? tutorProfile.subjects
+          : ['General Teaching']
+    )
+      .map(s => String(s || '').trim().slice(0, 64))
+      .filter(Boolean)
+      .slice(0, 30);
+
+    const cleanClasses = (
+      post.classGrade
+        ? [post.classGrade]
+        : tutorProfile?.classes && tutorProfile.classes.length > 0
+          ? tutorProfile.classes
+          : ['Class 9 - 10 (SSC)']
+    )
+      .map(c => String(c || '').trim().slice(0, 64))
+      .filter(Boolean)
+      .slice(0, 20);
+
+    const cleanMediums = (
+      post.medium
+        ? [post.medium]
+        : tutorProfile?.mediums && tutorProfile.mediums.length > 0
+          ? tutorProfile.mediums
+          : ['Bangla Medium']
+    )
+      .map(m => String(m || '').trim().slice(0, 64))
+      .filter(Boolean)
+      .slice(0, 10);
+
+    const cleanTuitionTypes = (
+      post.tuitionType
+        ? [post.tuitionType]
+        : tutorProfile?.tuitionTypes && tutorProfile.tuitionTypes.length > 0
+          ? tutorProfile.tuitionTypes
+          : ['Home Tuition']
+    )
+      .map(t => String(t || '').trim().slice(0, 64))
+      .filter(Boolean)
+      .slice(0, 10);
+
+    const cleanAreas = (
+      post.area
+        ? [post.area]
+        : tutorProfile?.preferredAreas && tutorProfile.preferredAreas.length > 0
+          ? tutorProfile.preferredAreas
+          : []
+    )
+      .map(a => String(a || '').trim().slice(0, 128))
+      .filter(Boolean)
+      .slice(0, 25);
+
+    const salaryMin = Math.max(
+      0,
+      Math.min(500000, Math.round(Number(post.salaryOfferBDT) || tutorProfile?.expectedSalaryMin || 5000))
+    );
+    const salaryMax = Math.max(
+      salaryMin,
+      Math.min(500000, Math.round(Number(tutorProfile?.expectedSalaryMax) || salaryMin))
+    );
+
+    const tutorName =
+      String(tutorProfile?.name || post.learnerName || 'Tutor').trim().slice(0, 128) || 'Tutor';
+    const safeAvatar = sanitizePublicAvatarField(
+      tutorProfile?.profilePhotoURL || tutorProfile?.avatar
+    );
+    const postedDate =
+      typeof post.postedDate === 'string' && post.postedDate.trim().length > 0
+        ? post.postedDate.trim().slice(0, 32)
+        : new Date().toISOString().split('T')[0];
+
+    const payload = stripUndefined({
+      title: normalizedTitle,
+      tutorId,
+      tutorName,
+      ...(safeAvatar ? { tutorAvatar: safeAvatar } : {}),
+      tutorUniversity: tutorProfile?.university
+        ? String(tutorProfile.university).trim().slice(0, 256)
+        : undefined,
+      tutorDepartment: tutorProfile?.department
+        ? String(tutorProfile.department).trim().slice(0, 128)
+        : undefined,
+      headline: tutorProfile?.headline
+        ? String(tutorProfile.headline).trim().slice(0, 256)
+        : undefined,
+      subjects: cleanSubjects.length > 0 ? cleanSubjects : ['General Teaching'],
+      classes: cleanClasses.length > 0 ? cleanClasses : ['Class 9 - 10 (SSC)'],
+      mediums: cleanMediums.length > 0 ? cleanMediums : ['Bangla Medium'],
+      tuitionTypes: cleanTuitionTypes.length > 0 ? cleanTuitionTypes : ['Home Tuition'],
+      division: (post.division || tutorProfile?.division)
+        ? String(post.division || tutorProfile?.division).trim().slice(0, 64)
+        : undefined,
+      district: String(post.district || tutorProfile?.district || 'Dhaka').trim().slice(0, 64) || 'Dhaka',
+      upazila: (post.upazila || post.area)
+        ? String(post.upazila || post.area).trim().slice(0, 64)
+        : undefined,
+      preferredAreas: cleanAreas,
+      daysPerWeek: Math.max(1, Math.min(7, Math.round(Number(post.daysPerWeek) || 3))),
+      preferredTime: post.preferredTime ? String(post.preferredTime).trim().slice(0, 128) : undefined,
+      expectedSalaryMin: salaryMin,
+      expectedSalaryMax: salaryMax,
+      isNegotiable: Boolean(post.isNegotiable ?? true),
+      preferredStudentGender: 'Any' as const,
+      availability:
+        tutorProfile?.availability === 'Busy' ||
+        tutorProfile?.availability === 'Available from Next Month'
+          ? tutorProfile.availability
+          : ('Available Now' as const),
+      experienceSummary: tutorProfile?.experienceSummary
+        ? String(tutorProfile.experienceSummary).trim().slice(0, 1024)
+        : normalizedDesc
+          ? normalizedDesc.slice(0, 1024)
+          : undefined,
+      teachingMethod: tutorProfile?.teachingStyleSummary
+        ? String(tutorProfile.teachingStyleSummary).trim().slice(0, 2048)
+        : normalizedDesc
+          ? normalizedDesc.slice(0, 2048)
+          : undefined,
+      status: 'open' as const,
+      isFeatured: false,
+      postedDate,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+
+    const offerRef = doc(collection(db, 'tutorOfferPosts'));
+    const batch = writeBatch(db);
+    batch.set(offerRef, payload);
+    batch.delete(doc(db, 'tuitionPosts', post.id));
+    await batch.commit();
+
+    // Best-effort cleanup of optional private subdocument
+    await deleteDoc(doc(db, 'tuitionPosts', post.id, 'private', 'contact')).catch(() => undefined);
+
+    const nowIso = new Date().toISOString();
+    return {
+      id: offerRef.id,
+      title: payload.title,
+      tutorId,
+      tutorName,
+      tutorAvatar: safeAvatar || DEFAULT_PLACEHOLDER_AVATAR,
+      tutorUniversity: payload.tutorUniversity || '',
+      tutorDepartment: payload.tutorDepartment || '',
+      headline: payload.headline || '',
+      subjects: payload.subjects,
+      classes: payload.classes,
+      mediums: payload.mediums as CurriculumMedium[],
+      tuitionTypes: payload.tuitionTypes as TuitionType[],
+      division: payload.division || 'Dhaka',
+      district: payload.district,
+      upazila: payload.upazila || '',
+      preferredAreas: payload.preferredAreas,
+      daysPerWeek: payload.daysPerWeek,
+      preferredTime: payload.preferredTime || '',
+      expectedSalaryMin: salaryMin,
+      expectedSalaryMax: salaryMax,
+      isNegotiable: payload.isNegotiable,
+      preferredStudentGender: payload.preferredStudentGender,
+      availability: payload.availability,
+      experienceSummary: payload.experienceSummary || '',
+      teachingMethod: payload.teachingMethod || '',
+      status: 'open',
+      isFeatured: false,
+      postedDate,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// -------------------------------------------------------------
 // Applications CRUD (Deterministic Duplicate Prevention)
 // -------------------------------------------------------------
 
@@ -2360,9 +2845,20 @@ export function mapStorageError(error: unknown): string {
   }
 }
 
-function isStorageBucketUnavailableError(error: unknown): boolean {
+function shouldFallbackToCompactDataUrl(error: unknown): boolean {
   const code = (error as { code?: string })?.code || '';
-  return code === 'storage/bucket-not-found' || code === 'storage/project-not-found' || code === 'storage/unknown';
+  if (
+    code === 'storage/bucket-not-found' ||
+    code === 'storage/project-not-found' ||
+    code === 'storage/unknown' ||
+    code === 'storage/unauthorized' ||
+    code === 'storage/retry-limit-exceeded' ||
+    code === 'storage/canceled'
+  ) {
+    return true;
+  }
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error || '').toLowerCase();
+  return /stalled|timed out|timeout|network|cors|unauthorized|permission|bucket/.test(msg);
 }
 
 async function uploadFileResumableToStorage(
@@ -2391,7 +2887,7 @@ async function uploadFileResumableToStorage(
 
   return await new Promise<string>((resolve, reject) => {
     const task = uploadBytesResumable(fileRef, fileOrBlob, metadata);
-    let lastBytesTransferred = -1;
+    let lastBytesTransferred = 0;
     let settled = false;
 
     const clearWatchdog = () => {
@@ -2402,7 +2898,7 @@ async function uploadFileResumableToStorage(
     };
 
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
-    const resetStallWatchdog = () => {
+    const resetStallWatchdog = (ms: number) => {
       clearWatchdog();
       stallTimer = setTimeout(() => {
         if (settled) return;
@@ -2412,11 +2908,12 @@ async function uploadFileResumableToStorage(
         } catch {
           // ignore cancel errors
         }
-        reject(new Error('Upload stalled due to weak network connection. Please tap Retry Upload.'));
-      }, 25000);
+        reject(new Error('Upload stalled due to Storage rules or network delay.'));
+      }, ms);
     };
 
-    resetStallWatchdog();
+    // Fail fast (8s) if zero bytes transfer so compact database persistence runs smoothly
+    resetStallWatchdog(8000);
 
     task.on(
       'state_changed',
@@ -2424,7 +2921,7 @@ async function uploadFileResumableToStorage(
         if (settled) return;
         if (snapshot.bytesTransferred > lastBytesTransferred) {
           lastBytesTransferred = snapshot.bytesTransferred;
-          resetStallWatchdog();
+          resetStallWatchdog(18000);
         }
         const rawPct = Math.round((snapshot.bytesTransferred / Math.max(1, snapshot.totalBytes || totalSize)) * 100);
         // Scale upload byte progress across 12%..92% so preparing (0..12%) & saving (92..100%) stay smooth
@@ -2505,8 +3002,8 @@ export async function uploadDocumentToStorage(
       onProgress
     );
   } catch (storageErr) {
-    if (isStorageBucketUnavailableError(storageErr)) {
-      console.warn('Cloud Storage bucket unreachable for document upload; attempting bounded compact fallback:', storageErr);
+    if (shouldFallbackToCompactDataUrl(storageErr)) {
+      console.warn('Cloud Storage unavailable for document upload; falling back to compact verified document payload:', storageErr);
       try {
         onProgress?.({
           progress: 70,
@@ -2562,8 +3059,8 @@ export async function uploadAvatarToStorage(
       onProgress
     );
   } catch (storageErr) {
-    if (isStorageBucketUnavailableError(storageErr)) {
-      console.warn('Cloud Storage bucket unreachable for avatar upload; attempting bounded compact fallback:', storageErr);
+    if (shouldFallbackToCompactDataUrl(storageErr)) {
+      console.warn('Cloud Storage unavailable for avatar upload; falling back to compact compressed JPEG payload:', storageErr);
       try {
         onProgress?.({
           progress: 70,
@@ -2628,7 +3125,14 @@ export async function persistUserAvatarInFirestore(
         profilePhotoURL: cleanPhotoUrl,
         updatedAt: serverTimestamp()
       };
-      if (!(tData.createdAt instanceof Timestamp)) {
+      if (!tData.uid) tutorPatch.uid = uid;
+      if (typeof tData.name !== 'string' || !tData.name.trim()) {
+        tutorPatch.name = (auth.currentUser?.displayName || 'Tutor').trim().slice(0, 128) || 'Tutor';
+      }
+      if (typeof tData.university !== 'string') tutorPatch.university = '';
+      if (typeof tData.department !== 'string') tutorPatch.department = '';
+      if (typeof tData.district !== 'string' || !tData.district.trim()) tutorPatch.district = 'Dhaka';
+      if (!isValidExistingCreatedAt(tData.createdAt)) {
         tutorPatch.createdAt = serverTimestamp();
       }
       if (typeof tData.rating !== 'number') tutorPatch.rating = 0;
@@ -2636,12 +3140,24 @@ export async function persistUserAvatarInFirestore(
       if (typeof tData.completedTuitionsCount !== 'number') tutorPatch.completedTuitionsCount = 0;
       if (typeof tData.isFeatured !== 'boolean') tutorPatch.isFeatured = false;
       if (!Array.isArray(tData.badges)) tutorPatch.badges = [];
-      if (!tData.verification || typeof tData.verification !== 'object') {
+      if (
+        !tData.verification ||
+        typeof tData.verification !== 'object' ||
+        !tData.verification.identity ||
+        !tData.verification.institution ||
+        !tData.verification.qualification
+      ) {
         tutorPatch.verification = {
-          identity: { status: 'unverified' },
-          institution: { status: 'unverified' },
-          qualification: { status: 'unverified' }
+          identity: tData.verification?.identity || { status: 'unverified' },
+          institution: tData.verification?.institution || { status: 'unverified' },
+          qualification: tData.verification?.qualification || { status: 'unverified' }
         };
+      }
+      // Strip any legacy non-schema keys from older documents so strict validation passes cleanly
+      for (const existingKey of Object.keys(tData)) {
+        if (!ALLOWED_TUTOR_PROFILE_DOC_KEYS.has(existingKey)) {
+          tutorPatch[existingKey] = deleteField();
+        }
       }
       await updateDoc(tutorRef, tutorPatch);
     }
@@ -2657,6 +3173,7 @@ export async function persistUserAvatarInFirestore(
         })
       );
     } else if (auth.currentUser?.uid === uid) {
+      const isHiddenAdminLogin = isHiddenAdminEmail(auth.currentUser.email);
       await setDoc(
         userRef,
         stripUndefined({
@@ -2666,8 +3183,8 @@ export async function persistUserAvatarInFirestore(
           phone: (auth.currentUser.phoneNumber || '').trim().slice(0, 32),
           whatsappNumber: (auth.currentUser.phoneNumber || '').trim().slice(0, 32),
           photoURL: cleanPhotoUrl,
-          activeRole: tutorSnap.exists() ? 'tutor' : 'learner',
-          availableRoles: [tutorSnap.exists() ? 'tutor' : 'learner'],
+          activeRole: isHiddenAdminLogin ? 'admin' : tutorSnap.exists() ? 'tutor' : 'learner',
+          availableRoles: isHiddenAdminLogin ? ['admin'] : [tutorSnap.exists() ? 'tutor' : 'learner'],
           learnerSubtype: 'guardian',
           division: 'Dhaka',
           district: 'Dhaka',
@@ -2742,6 +3259,7 @@ export async function deleteUserAccountFromFirebase(): Promise<void> {
 
   // 2. Delete user-scoped bookmarks, notifications, applications, invitations, and verifications
   await Promise.all([
+    deleteDocsFromQuery(query(collection(db, 'tutorOfferPosts'), where('tutorId', '==', uid), limit(200))),
     deleteDocsFromQuery(query(collection(db, 'tutorFavourites'), where('userId', '==', uid), limit(200))),
     deleteDocsFromQuery(query(collection(db, 'savedTuitions'), where('userId', '==', uid), limit(200))),
     deleteDocsFromQuery(query(collection(db, 'notifications'), where('userId', '==', uid), limit(200))),
@@ -2852,6 +3370,7 @@ export async function adminDeleteUserAccountInFirestore(targetUid: string): Prom
 
   // 2. Delete all scoped records & subcollections owned by or targeting this user
   await Promise.all([
+    deleteDocsFromQuery(query(collection(db, 'tutorOfferPosts'), where('tutorId', '==', cleanTargetUid), limit(200))),
     deleteDocsFromQuery(query(collection(db, 'tutorFavourites'), where('userId', '==', cleanTargetUid), limit(200))),
     deleteDocsFromQuery(query(collection(db, 'tutorFavourites'), where('tutorId', '==', cleanTargetUid), limit(200))),
     deleteDocsFromQuery(query(collection(db, 'savedTuitions'), where('userId', '==', cleanTargetUid), limit(200))),

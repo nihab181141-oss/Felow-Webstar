@@ -106,7 +106,7 @@ export const ForGuardiansPage: React.FC = () => {
                 }}
                 className="h-10 px-6 rounded-full bg-[#18181B] hover:bg-[#27272A] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center cursor-pointer transition-colors whitespace-nowrap"
               >
-                {isBn ? 'বিনা খরচে টিউশন পোস্ট করুন' : 'Post a Free Tuition Request'}
+                {isBn ? 'টিউটর প্রয়োজন পোস্ট করুন' : 'Need for a Tuition'}
               </button>
             </div>
           </header>
